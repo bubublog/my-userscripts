@@ -474,7 +474,7 @@ export function createShortcutsView(deps: ShortcutsDeps): ShortcutsView {
     const input = previewInput();
     iconPreview.classList.add('tint-0');
     const color = normalizeHexColor(input.backgroundColor);
-    if (color !== null) iconPreview.style.backgroundColor = color;
+    iconPreview.style.backgroundColor = color ?? '';
     const text = createEl('span', 'shortcut-icon-text', input.iconText !== '' ? input.iconText.slice(0, 4) : firstChar(input.name || '新'));
     iconPreview.appendChild(text);
     if (input.iconData) {

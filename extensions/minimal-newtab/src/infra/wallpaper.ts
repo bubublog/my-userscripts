@@ -158,17 +158,27 @@ async function fetchBingDailyWallpaper(): Promise<{ info: BingImageInfo; blob: B
   throw lastError ?? new WallpaperError('NETWORK', 'Bing 每日一图请求失败');
 }
 
-function preloadImage(url: string): Promise<boolean> {
+function preloadImage(url: string, signal?: AbortSignal, timeoutMs = 8000): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
     const probe = new Image();
     probe.decoding = 'async';
-    const cleanup = (ok: boolean): void => {
+    let settled = false;
+    const cleanup = (ok: boolean, clearSrc: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       probe.onload = null;
       probe.onerror = null;
+      if (clearSrc) probe.src = '';
       resolve(ok);
     };
-    probe.onload = () => cleanup(true);
-    probe.onerror = () => cleanup(false);
+    const onAbort = (): void => cleanup(false, true);
+    const timer = setTimeout(() => cleanup(false, true), timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    probe.onload = () => cleanup(true, false);
+    probe.onerror = () => cleanup(false, false);
     probe.src = url;
   });
 }
@@ -177,6 +187,7 @@ export function createWallpaperController(options: WallpaperControllerOptions): 
   let enabled = true;
   let disposed = false;
   let loading = false;
+  const disposeController = new AbortController();
   let objectUrl: string | null = null;
   let displayedImageId: string | null = null;
   let displayedCopyright = '';
@@ -211,7 +222,7 @@ export function createWallpaperController(options: WallpaperControllerOptions): 
   ): Promise<boolean> => {
     if (disposed) return false;
     const nextUrl = URL.createObjectURL(blob);
-    const ok = await preloadImage(nextUrl);
+    const ok = await preloadImage(nextUrl, disposeController.signal);
     if (!ok || disposed) {
       URL.revokeObjectURL(nextUrl);
       if (!ok) emit({ message: '壁纸图片加载失败，已保留当前背景' });
@@ -385,6 +396,7 @@ export function createWallpaperController(options: WallpaperControllerOptions): 
 
     dispose(): void {
       disposed = true;
+      disposeController.abort();
       options.img.classList.remove('is-visible');
       revokeCurrent();
     },
