@@ -1,0 +1,10 @@
+{
+  "name": "Linux.do 体验增强",
+  "namespace": "my-userscripts",
+  "version": "0.1.0",
+  "description": "Linux.do (Discourse) 体验增强：新标签打开、楼层号与 OP 标识、只看楼主、宽屏亮暗排版、关键词折叠屏蔽、Markdown 导出与本机 Magpie AI 总结",
+  "match": ["https://linux.do/*"],
+  "grant": ["GM_getValue", "GM_setValue", "GM_xmlhttpRequest", "GM_registerMenuCommand"],
+  "connect": ["127.0.0.1", "localhost"],
+  "runAt": "document-idle"
+}
