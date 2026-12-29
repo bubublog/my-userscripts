@@ -5,7 +5,7 @@ import { directionLabel, type Direction } from './lang.ts';
 import type { PageTranslatorState } from './page-translator';
 import type { ConnectionTestResult } from './provider';
 // @ts-expect-error -- node --test requires explicit .ts extensions
-import { validateEndpointUrl, type ProviderType } from './url.ts';
+import { maskEndpointForDisplay, resolveEndpointFormValue, validateEndpointUrl, type ProviderType } from './url.ts';
 
 export const SHADOW_CSS = `
 :host { all: initial; }
@@ -374,6 +374,8 @@ export function createSettingsPanel(options: {
   let working: BtConfig = JSON.parse(JSON.stringify(options.initialConfig)) as BtConfig;
   let editingId: string | null = working.activeProfileId;
   let clearKeyRequested = false;
+  let savedEndpointForForm = '';
+  let endpointDirty = false;
   let testController: AbortController | null = null;
 
   const overlay = el('div', { className: 'bt-overlay' });
@@ -499,19 +501,31 @@ export function createSettingsPanel(options: {
 
   function populateEditor(p: TranslationProfile | null): void {
     clearKeyRequested = false;
+    endpointDirty = false;
     if (!p) {
+      savedEndpointForForm = 'http://127.0.0.1:3425/v1/chat/completions';
       nameInput.value = '';
       typeSelect.value = 'openai';
-      epInput.value = 'http://127.0.0.1:3425/v1/chat/completions';
+      epInput.value = savedEndpointForForm;
+      epInput.placeholder = savedEndpointForForm;
       modelInput.value = 'group/eq-kimi-flash';
       promptInput.value = DEFAULT_SYSTEM_PROMPT;
       streamCheck.checked = true;
       keyInput.value = '';
       keyInput.placeholder = '未设置密钥';
     } else {
+      savedEndpointForForm = p.endpoint;
+      const maskInfo = maskEndpointForDisplay(p.endpoint);
       nameInput.value = p.name;
       typeSelect.value = p.type;
-      epInput.value = p.endpoint;
+      if (maskInfo.sensitive) {
+        // Never assign token-bearing URL strings to input.value; keep original saved value until edited.
+        epInput.value = '';
+        epInput.placeholder = `已保存脱敏端点：${maskInfo.masked}（未修改则保留原端点）`;
+      } else {
+        epInput.value = p.endpoint;
+        epInput.placeholder = 'http://127.0.0.1:3425/v1/chat/completions';
+      }
       modelInput.value = p.model;
       promptInput.value = p.systemPrompt;
       streamCheck.checked = p.stream;
@@ -537,7 +551,7 @@ export function createSettingsPanel(options: {
       id: editingId ?? undefined,
       name: nameInput.value.trim() || (typeSelect.value === 'deeplx' ? 'DeepLX' : 'Magpie'),
       type: (typeSelect.value === 'deeplx' ? 'deeplx' : 'openai') as ProviderType,
-      endpoint: epInput.value.trim(),
+      endpoint: resolveEndpointFormValue(epInput.value, savedEndpointForForm, endpointDirty),
       model: modelInput.value.trim(),
       apiKey: keyInput.value,
       stream: streamCheck.checked && typeSelect.value !== 'deeplx',
@@ -564,7 +578,14 @@ export function createSettingsPanel(options: {
     setStatus(`正在编辑「${found.name}」`);
   });
 
-  typeSelect.addEventListener('change', refreshTypeHints);
+  epInput.addEventListener('input', () => {
+    endpointDirty = true;
+  });
+
+  typeSelect.addEventListener('change', () => {
+    endpointDirty = true;
+    refreshTypeHints();
+  });
 
   clearKeyBtn.addEventListener('click', () => {
     clearKeyRequested = true;

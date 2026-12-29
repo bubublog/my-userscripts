@@ -6,17 +6,17 @@ import path from 'node:path';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
 import { CONFIG_STORAGE_KEY, DEFAULT_CONFIG, DEFAULT_SYSTEM_PROMPT, deleteProfile, sanitizeConfig, setActiveProfile, upsertProfile } from '../config.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
-import { getEndpointScope, isSafeExternalHttpUrl, resolveDeeplxRequestUrl, safeEndpointFingerprint, validateEndpointUrl } from '../url.ts';
+import { getEndpointScope, isSafeExternalHttpUrl, maskEndpointForDisplay, resolveDeeplxRequestUrl, resolveEndpointFormValue, safeEndpointFingerprint, validateEndpointUrl } from '../url.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
 import { buildCacheKey, detectDirection, reverseDirection } from '../lang.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
 import { TranslationCache } from '../cache.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
-import { SseParser, buildDeepLXRequest, computeRetryAfterMs, createOpenAIStreamTask, isAbortError, parseBatchTranslations, parseDeepLXResponseText, parseOpenAiCompletionText, translateBatchWithFallback, translateSingleNonStream } from '../provider.ts';
+import { SseParser, buildDeepLXRequest, computeRetryAfterMs, createOpenAIStreamTask, isAbortError, parseBatchTranslations, parseDeepLXResponseText, parseNumberedTranslations, parseOpenAiCompletionText, redactSensitiveText, safeErrorDetail, translateBatchWithFallback, translateSingleNonStream } from '../provider.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
 import { isBlockCandidateElement, isEditableTarget, isTranslatableBlockText, readOriginalText, shouldSkipElement } from '../dom-rules.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
-import { packIntoBatches } from '../page-translator.ts';
+import { joinTranslatedChunks, packIntoBatches, splitLongText } from '../page-translator.ts';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
 import { isValidSelectionText } from '../selection.ts';
 
@@ -444,7 +444,7 @@ test('packIntoBatches enforces ≤8 segments and ≤3000 chars per batch', () =>
   let flatCount = 0;
   for (const b of batches) {
     assert.ok(b.length >= 1 && b.length <= 8);
-    assert.ok(b.reduce((s, x) => s + x.text.length, 0) <= 3000 || b.length === 1);
+    assert.ok(b.reduce((s, x) => s + x.text.length, 0) <= 3000);
     flatCount += b.length;
   }
   assert.equal(flatCount, items.length);
@@ -609,4 +609,194 @@ test('all production source files use closed shadow DOM, textContent-only and ze
   }
   const uiSource = readFileSync(path.join(srcDir, 'ui.ts'), 'utf8');
   assert.ok(uiSource.includes("attachShadow({ mode: 'closed' })"), 'UI must mount under closed shadow root');
+});
+
+test('DeepLX endpoint display masks path tokens and query strings, never leaking into input value', () => {
+  const token = 'Tok_{{SECRET_2tl4kll4}}-AbCdEf';
+  const pathUrl = `https://host.example/free/translate/${token}`;
+  const maskedPath = maskEndpointForDisplay(pathUrl);
+  assert.equal(maskedPath.sensitive, true);
+  assert.ok(!maskedPath.masked.includes(token));
+  assert.ok(maskedPath.masked.includes('https://host.example'));
+  assert.ok(maskedPath.masked.includes('***'));
+
+  const queryUrl = `https://host.example/translate?key=${token}&foo=bar`;
+  const maskedQuery = maskEndpointForDisplay(queryUrl);
+  assert.equal(maskedQuery.sensitive, true);
+  assert.ok(!maskedQuery.masked.includes(token));
+
+  const shortKeyPath = maskEndpointForDisplay('https://host.example/key/abc123XY');
+  assert.equal(shortKeyPath.sensitive, true);
+  assert.ok(!shortKeyPath.masked.includes('abc123XY'));
+
+  // Plain template placeholder {key} is not a secret and remains visible.
+  const placeholderInfo = maskEndpointForDisplay('https://host.example/translate/{key}');
+  assert.equal(placeholderInfo.sensitive, false);
+  assert.ok(placeholderInfo.masked.includes('{key}'));
+
+  // Untouched form input keeps the exact original saved endpoint (for save & connectivity test);
+  // edited input uses the new input value.
+  assert.equal(resolveEndpointFormValue('', pathUrl, false), pathUrl);
+  assert.equal(resolveEndpointFormValue('  https://new.example/translate  ', pathUrl, true), 'https://new.example/translate');
+  assert.equal(resolveEndpointFormValue('', pathUrl, true), '');
+
+  const uiSrc = readFileSync(fileURLToPath(new URL('../ui.ts', import.meta.url)), 'utf8');
+  assert.ok(uiSrc.includes('maskEndpointForDisplay'));
+  assert.ok(uiSrc.includes('epInput.value = \'\''));
+  assert.ok(uiSrc.includes('resolveEndpointFormValue'));
+});
+
+test('error messages redact echoed API keys, Bearer tokens, and URL path/query tokens', () => {
+  const secret = 'sk-live-secret-{{PASSWORD_dujcnzsg}}';
+  const echoedUrl = `https://api.example.com/v1/${secret}/chat/completions?api_key=${secret}&model=gpt`;
+  const body = JSON.stringify({
+    error: { message: `Invalid credentials ${secret}; Authorization: Bearer ${secret}; request url ${echoedUrl}` },
+  });
+  assert.throws(
+    () => parseOpenAiCompletionText(body, secret),
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      assert.ok(!msg.includes(secret), `error must not contain raw apiKey: ${msg}`);
+      assert.ok(!msg.includes(encodeURIComponent(secret)), 'error must not contain encoded apiKey');
+      assert.ok(!/Bearer\s+(?!\[REDACTED\])/.test(msg), `Bearer token not redacted: ${msg}`);
+      assert.ok(msg.includes('[REDACTED]') || msg.includes('***'));
+      return true;
+    },
+  );
+
+  // URL-encoded key in error text and token= assignments.
+  const spacedKey = 'a b/c?d';
+  const redacted = redactSensitiveText(`failed token=${spacedKey} at https://x.example/${encodeURIComponent(spacedKey)}?key=secretvalue123`, spacedKey);
+  assert.ok(!redacted.includes(spacedKey) && !redacted.includes(encodeURIComponent(spacedKey)), redacted);
+  assert.ok(!redacted.includes('secretvalue123'), redacted);
+
+  // safeErrorDetail & buildHttpError paths (401) never leak echoed key, even non-JSON body.
+  const detail = safeErrorDetail(body, secret);
+  assert.ok(!detail.includes(secret));
+  assert.equal(safeErrorDetail(`plain body echoing ${secret}`, secret).includes(secret), false);
+
+  return assert.rejects(
+    translateSingleNonStream({
+      profile: baseOpenAIProfile({ apiKey: secret }) as any,
+      text: 'hi', sourceLang: 'EN', targetLang: 'ZH',
+      requestFn: (details) => {
+        queueMicrotask(() => details.onload?.({ status: 401, responseText: body, responseHeaders: '' }));
+        return { abort: () => undefined };
+      },
+    }),
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      assert.ok(!msg.includes(secret), `401 error leaked key: ${msg}`);
+      return true;
+    },
+  );
+});
+
+test('batch JSON and numbered parsers reject extra IDs, duplicate IDs and duplicate JSON keys', async () => {
+  const expected = ['1', '2'];
+  assert.equal(parseBatchTranslations('{"1":"一","2":"二","999":"额外"}', expected), null);
+  assert.equal(parseBatchTranslations('{"1":"一","2":"二","1":"重复"}', expected), null);
+  assert.equal(parseBatchTranslations('{"1":"甲","1":"乙","2":"丙"}', expected), null);
+  assert.equal(parseBatchTranslations('[{"id":"1","text":"甲"},{"id":"1","text":"乙"}]', expected), null);
+  assert.equal(parseBatchTranslations('[{"id":"1","text":"a"},{"id":"2","text":"b"},{"id":"999","text":"x"}]', expected), null);
+  assert.equal(parseBatchTranslations('{"1":"一","2":"二"}', ['1', '1']), null);
+  assert.equal(parseNumberedTranslations('1. 你\n2. 好\n999. 额外', expected), null);
+  assert.equal(parseNumberedTranslations('1. 你\n1. 重复\n2. 好', expected), null);
+  assert.equal(parseNumberedTranslations('1. 只有一条', expected), null);
+  const exact = parseNumberedTranslations('1. 你\n2. 好', expected);
+  assert.ok(exact && exact.size === 2 && exact.get('1') === '你');
+
+  // Batch response with an extra ID must fall back per segment instead of accepting partial map.
+  const requestedIds: string[] = [];
+  const result = await translateBatchWithFallback({
+    profile: baseOpenAIProfile() as any,
+    items: [{ id: '1', text: 'one' }, { id: '2', text: 'two' }],
+    sourceLang: 'EN',
+    targetLang: 'ZH',
+    requestFn: (details) => {
+      const body = JSON.parse(String(details.data));
+      const isBatch = /批量翻译任务/.test(body.messages[0].content);
+      if (isBatch) requestedIds.push(Object.keys(JSON.parse(body.messages[1].content)).join(','));
+      else requestedIds.push('single');
+      queueMicrotask(() => details.onload?.({
+        status: 200,
+        responseText: JSON.stringify({
+          choices: [{ message: { content: isBatch ? '{"1":"一","2":"二","999":"额外"}' : '单段译文' } }],
+        }),
+      }));
+      return { abort: () => undefined };
+    },
+  });
+  assert.equal(result.size, 2);
+  assert.equal(result.get('1'), '单段译文');
+  assert.equal(result.get('2'), '单段译文');
+  assert.equal(requestedIds.length, 3, '1 batch attempt + 2 per-segment fallbacks');
+});
+
+test('oversized 3001+ char single segments split, pack ≤3000 per batch, and reassemble completely', async () => {
+  const longUnbroken = 'a'.repeat(3001);
+  const pieces1 = splitLongText(longUnbroken, 3000);
+  assert.ok(pieces1.length >= 2);
+  assert.ok(pieces1.every((p) => p.length > 0 && p.length <= 3000));
+  assert.equal(pieces1.join(''), longUnbroken);
+
+  const singleBatch = packIntoBatches([{ id: 'big', text: longUnbroken }], 8, 3000);
+  assert.ok(singleBatch.length >= 2);
+  for (const b of singleBatch) {
+    assert.ok(b.length <= 8);
+    assert.ok(b.reduce((sum, x) => sum + x.text.length, 0) <= 3000);
+  }
+  assert.equal(singleBatch.flat().map((x) => x.text).join(''), longUnbroken);
+
+  // Mixed long sentences + normal segments: strict char cap and full content preservation.
+  const sentenceUnit = 'This is a complete sentence with meaningful words for translation. ';
+  const longMixed = sentenceUnit.repeat(150) + '\n' + '第二段中文内容，包含句号。'.repeat(400);
+  assert.ok(longMixed.length > 9000);
+  const mixedBatches = packIntoBatches(
+    [{ id: '1', text: longMixed }, { id: '2', text: 'short one' }, { id: '3', text: 'short two' }],
+    8,
+    3000,
+  );
+  for (const b of mixedBatches) {
+    assert.ok(b.length <= 8);
+    assert.ok(b.reduce((sum, x) => sum + x.text.length, 0) <= 3000, `batch exceeded 3000: ${b.reduce((s, x) => s + x.text.length, 0)}`);
+  }
+
+  // Simulate translation of every packed sub-batch: verify wire payload text sum <=3000 and reassemble.
+  const firstBigBatches = packIntoBatches([{ id: '1', text: longMixed }], 8, 3000).flat();
+  const seenWireTotals = mixedBatches.map((b) => b.reduce((sum, x) => sum + x.text.length, 0));
+  const bigPieceCount = mixedBatches.flat().filter((x) => x.id === '1').length;
+  const translatedPieces = Array.from({ length: bigPieceCount }, (_, i) => `译文片段${i + 1}`);
+  assert.ok(seenWireTotals.every((total) => total <= 3000));
+  assert.ok(firstBigBatches.length >= 4);
+  assert.ok(translatedPieces.length >= 4);
+  assert.ok(joinTranslatedChunks(translatedPieces, 'ZH')!.startsWith('译文片段1'));
+  assert.equal(joinTranslatedChunks(['片段一', undefined, '片段三'], 'ZH'), null, 'missing chunk must not produce partial paragraph');
+
+  // End-to-end chunk packing + mock translateBatchWithFallback wire-char assertion.
+  const packedForWire = packIntoBatches([{ id: '1', text: 'word '.repeat(1500) }], 8, 3000).flat();
+  let wireRequests = 0;
+  await translateBatchWithFallback({
+    profile: baseOpenAIProfile() as any,
+    items: packedForWire,
+    sourceLang: 'EN',
+    targetLang: 'ZH',
+    requestFn: (details) => {
+      wireRequests++;
+      const body = JSON.parse(String(details.data));
+      const isBatch = /批量翻译任务/.test(body.messages[0].content);
+      const text = body.messages[1].content as string;
+      const totalChars = isBatch ? Object.values(JSON.parse(text) as Record<string, string>).reduce((s, v) => s + v.length, 0) : text.length;
+      assert.ok(totalChars <= 3000, `wire request text total ${totalChars} exceeded 3000`);
+      const reply = isBatch
+        ? JSON.stringify(Object.fromEntries(Object.keys(JSON.parse(text)).map((k) => [k, '好'])))
+        : '好';
+      queueMicrotask(() => details.onload?.({
+        status: 200,
+        responseText: JSON.stringify({ choices: [{ message: { content: reply } }] }),
+      }));
+      return { abort: () => undefined };
+    },
+  });
+  assert.ok(wireRequests >= 2);
 });

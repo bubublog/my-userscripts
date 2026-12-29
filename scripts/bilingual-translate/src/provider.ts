@@ -2,7 +2,7 @@ import type { TranslationProfile } from './config';
 // @ts-expect-error -- node --test requires explicit .ts extensions
 import { directionLangs } from './lang.ts';
 // @ts-expect-error -- node --test requires explicit .ts extensions
-import { getEndpointScope, resolveDeeplxRequestUrl, validateEndpointUrl } from './url.ts';
+import { getEndpointScope, isTokenLikePathSegment, resolveDeeplxRequestUrl, validateEndpointUrl } from './url.ts';
 
 export const DEFAULT_TIMEOUT_MS = 90_000;
 export const STREAM_FALLBACK_STATUSES = new Set([400, 404, 405, 406, 415, 422]);
@@ -55,8 +55,53 @@ function getResponseHeader(headersText: string | undefined, name: string): strin
   return null;
 }
 
-/** Extracts at most a short API error message, redacting apiKey if it ever appears verbatim. */
-function safeErrorDetail(responseText: string, apiKey: string): string {
+/**
+ * Redacts echoed secrets from untrusted server error strings: raw / URL-encoded API key,
+ * `Bearer ...` tokens, URL path tokens / query parameter values, and `key=...` assignments.
+ */
+export function redactSensitiveText(text: string, apiKey = ''): string {
+  let out = typeof text === 'string' ? text.slice(0, 2000) : '';
+  const key = (apiKey ?? '').trim();
+  if (key.length >= 2) {
+    for (const needle of new Set([key, encodeURIComponent(key)])) {
+      if (needle) out = out.split(needle).join('[REDACTED]');
+    }
+  }
+  out = out.replace(/\bBearer\s+[^\s,;'"<>]+/gi, 'Bearer [REDACTED]');
+  out = out.replace(/https?:\/\/[^\s"'<>\\]+/gi, (match) => {
+    const trailing = /[.,;]+$/.exec(match)?.[0] ?? '';
+    const candidate = trailing ? match.slice(0, -trailing.length) : match;
+    try {
+      const u = new URL(candidate);
+      const segments = u.pathname.split('/');
+      const safePath = segments
+        .map((seg, idx) => {
+          if (!seg) return '';
+          if (seg === '[REDACTED]' || seg.includes('%5BREDACTED%5D')) return '[REDACTED]';
+          const prev = idx > 0 ? segments[idx - 1]! : '';
+          if (seg.length >= 14 || isTokenLikePathSegment(seg, prev)) return '***';
+          return seg;
+        })
+        .join('/') || '/';
+      let safeQuery = '';
+      if (u.search && u.search !== '?') {
+        const pairs: string[] = [];
+        u.searchParams.forEach((_, name) => {
+          pairs.push(`${encodeURIComponent(name)}=[REDACTED]`);
+        });
+        safeQuery = `?${pairs.join('&') || '[REDACTED]'}`;
+      }
+      return `${u.origin}${safePath}${safeQuery}${trailing}`;
+    } catch {
+      return '[URL_REDACTED]' + trailing;
+    }
+  });
+  out = out.replace(/\b(api[_-]?key|apikey|token|password|secret|auth)\s*[:=]\s*[^\s&,;'"<>]+/gi, '$1=[REDACTED]');
+  return out.replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+/** Extracts at most a short API error message; all extracted text goes through redactSensitiveText. */
+export function safeErrorDetail(responseText: string, apiKey = ''): string {
   let detail = '';
   try {
     const parsed = JSON.parse(responseText) as Record<string, unknown> | null;
@@ -68,14 +113,14 @@ function safeErrorDetail(responseText: string, apiKey: string): string {
         detail = parsed.error;
       } else if (typeof parsed.message === 'string') {
         detail = parsed.message;
+      } else if (typeof parsed.msg === 'string') {
+        detail = parsed.msg;
       }
     }
   } catch {
     // Non-JSON error body: omit raw body from error to avoid leaking sensitive payloads.
   }
-  const cleaned = detail.replace(/\s+/g, ' ').trim().slice(0, 120);
-  const redacted = apiKey && cleaned.includes(apiKey) ? cleaned.split(apiKey).join('[REDACTED]') : cleaned;
-  return redacted;
+  return detail ? redactSensitiveText(detail, apiKey) : '';
 }
 
 function buildHttpError(status: number, responseText: string, responseHeaders: string | undefined, apiKey: string): HttpStatusError {
@@ -88,7 +133,7 @@ function buildHttpError(status: number, responseText: string, responseHeaders: s
 }
 
 /** Strictly read choices[0].message.content from a non-stream OpenAI JSON body. */
-export function parseOpenAiCompletionText(responseText: string): string {
+export function parseOpenAiCompletionText(responseText: string, apiKey = ''): string {
   let parsed: unknown;
   try {
     parsed = JSON.parse(responseText);
@@ -97,9 +142,9 @@ export function parseOpenAiCompletionText(responseText: string): string {
   }
   if (!parsed || typeof parsed !== 'object') throw new Error('接口返回了非对象 JSON');
   const root = parsed as Record<string, unknown>;
-  if (root.error && typeof root.error === 'object') {
-    const msg = (root.error as Record<string, unknown>).message;
-    throw new Error(`接口报错：${typeof msg === 'string' ? msg.slice(0, 120) : '未知错误'}`);
+  if (root.error) {
+    const detail = safeErrorDetail(responseText, apiKey);
+    throw new Error(`接口报错：${detail || '未知错误'}`);
   }
   const choices = Array.isArray(root.choices) ? root.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
@@ -332,7 +377,7 @@ export function createOpenAIStreamTask(input: OpenAIStreamTaskInput): TaskHandle
             return;
           }
           try {
-            const text = parseOpenAiCompletionText(resp.responseText ?? '');
+            const text = parseOpenAiCompletionText(resp.responseText ?? '', input.profile.apiKey);
             settled = true;
             cleanupSignal();
             input.onPartial?.(text);
@@ -451,7 +496,7 @@ export function createOpenAIStreamTask(input: OpenAIStreamTaskInput): TaskHandle
 
           // Server returned non-SSE body (e.g. plain JSON completion despite stream: true).
           try {
-            const jsonText = parseOpenAiCompletionText(resp.responseText ?? '');
+            const jsonText = parseOpenAiCompletionText(resp.responseText ?? '', input.profile.apiKey);
             settled = true;
             cleanupSignal();
             input.onPartial?.(jsonText);
@@ -722,7 +767,7 @@ export async function translateSingleNonStream(input: NonStreamSingleInput): Pro
   if (resp.status < 200 || resp.status >= 300) {
     throw buildHttpError(resp.status, resp.responseText, resp.responseHeaders, input.profile.apiKey);
   }
-  return parseOpenAiCompletionText(resp.responseText);
+  return parseOpenAiCompletionText(resp.responseText, input.profile.apiKey);
 }
 
 /** Select small translation for page / selection paths. */
@@ -794,12 +839,63 @@ function stripCodeFences(raw: string): string {
   return raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
 }
 
+/** Detects duplicate keys in JSON object literals (which JSON.parse would silently overwrite). */
+export function hasDuplicateJsonKeys(text: string): boolean {
+  const stack: Array<{ type: '{' | '['; keys: Set<string> }> = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      let raw = '';
+      while (j < text.length) {
+        if (text[j] === '\\') {
+          raw += text[j]! + (text[j + 1] ?? '');
+          j += 2;
+          continue;
+        }
+        if (text[j] === '"') break;
+        raw += text[j]!;
+        j++;
+      }
+      if (j >= text.length) return false; // malformed string: JSON.parse handles rejection
+      i = j;
+      let k = j + 1;
+      while (k < text.length && /\s/.test(text[k]!)) k++;
+      if (text[k] === ':' && stack.length > 0 && stack[stack.length - 1]!.type === '{') {
+        let key = '';
+        try {
+          key = JSON.parse(`"${raw}"`) as string;
+        } catch {
+          return false;
+        }
+        const keys = stack[stack.length - 1]!.keys;
+        if (keys.has(key)) return true;
+        keys.add(key);
+      }
+      continue;
+    }
+    if (ch === '{' || ch === '[') stack.push({ type: ch, keys: new Set<string>() });
+    else if (ch === '}' || ch === ']') stack.pop();
+  }
+  return false;
+}
+
+function isExactExpectedSet(ids: Iterable<string>, expectedIds: readonly string[], expectedSet: Set<string>): boolean {
+  const set = new Set(ids);
+  if (set.size !== expectedIds.length || set.size !== expectedSet.size) return false;
+  for (const id of expectedSet) if (!set.has(id)) return false;
+  return true;
+}
+
 /**
  * Parses strict JSON map (or JSON array / `{id,text}` array) or numbered lines (`1. ...`),
- * returning null unless every expected id has a non-empty translation.
+ * requiring the returned ID set to equal `expectedIds` EXACTLY: no missing, extra, or duplicate IDs.
  */
 export function parseBatchTranslations(rawContent: string, expectedIds: readonly string[]): Map<string, string> | null {
   if (!rawContent || !expectedIds.length) return null;
+  if (expectedIds.some((id) => typeof id !== 'string' || !id)) return null;
+  if (new Set(expectedIds).size !== expectedIds.length) return null;
+  const expectedSet = new Set(expectedIds);
   const cleaned = stripCodeFences(rawContent);
 
   const fromJson = (value: unknown): Map<string, string> | null => {
@@ -817,21 +913,27 @@ export function parseBatchTranslations(rawContent: string, expectedIds: readonly
       for (const entry of value) {
         if (!entry || typeof entry !== 'object') return null;
         const rec = entry as Record<string, unknown>;
-        const key = String(rec.id ?? rec.index ?? '').trim();
+        const rawKey = rec.id ?? rec.index;
+        if (rawKey === undefined || rawKey === null) return null;
+        const key = String(rawKey).trim();
+        if (!key || out.has(key)) return null; // duplicate id in array
         const val = rec.translation ?? rec.text;
         if (typeof val !== 'string' || !val.trim()) return null;
         out.set(key, val.trim());
       }
-      return expectedIds.every((id) => out.has(id)) ? out : null;
+      return isExactExpectedSet(out.keys(), expectedIds, expectedSet) ? out : null;
     }
     if (value && typeof value === 'object') {
       const obj = value as Record<string, unknown>;
-      const candidate = obj.translations && typeof obj.translations === 'object' && !Array.isArray(obj.translations)
+      const hasWrapper = Boolean(obj.translations && typeof obj.translations === 'object' && !Array.isArray(obj.translations));
+      if (hasWrapper && Object.keys(obj).length !== 1) return null;
+      const candidate = hasWrapper
         ? (obj.translations as Record<string, unknown>)
         : obj;
+      // Strict key-set equality rejects extra keys like "999" as well as missing keys.
+      if (!isExactExpectedSet(Object.keys(candidate), expectedIds, expectedSet)) return null;
       const out = new Map<string, string>();
       for (const id of expectedIds) {
-        if (!Object.prototype.hasOwnProperty.call(candidate, id)) return null;
         const val = candidate[id];
         if (typeof val !== 'string' || !val.trim()) return null;
         out.set(id, val.trim());
@@ -842,8 +944,12 @@ export function parseBatchTranslations(rawContent: string, expectedIds: readonly
   };
 
   try {
-    const direct = fromJson(JSON.parse(cleaned));
-    if (direct) return direct;
+    if (!hasDuplicateJsonKeys(cleaned)) {
+      const direct = fromJson(JSON.parse(cleaned));
+      if (direct) return direct;
+    } else {
+      return null; // duplicate JSON keys -> fallback immediately
+    }
   } catch {
     // Try embedded JSON object then numbered format below.
   }
@@ -851,9 +957,12 @@ export function parseBatchTranslations(rawContent: string, expectedIds: readonly
   const firstBrace = cleaned.indexOf('{');
   const lastBrace = cleaned.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const slice = cleaned.slice(firstBrace, lastBrace + 1);
     try {
-      const embedded = fromJson(JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)));
-      if (embedded) return embedded;
+      if (!hasDuplicateJsonKeys(slice)) {
+        const embedded = fromJson(JSON.parse(slice));
+        if (embedded) return embedded;
+      }
     } catch {
       // Fall through to numbered format.
     }
@@ -863,20 +972,25 @@ export function parseBatchTranslations(rawContent: string, expectedIds: readonly
 }
 
 export function parseNumberedTranslations(text: string, expectedIds: readonly string[]): Map<string, string> | null {
+  if (!expectedIds.length || new Set(expectedIds).size !== expectedIds.length) return null;
   const expected = new Set(expectedIds);
   const buckets = new Map<string, string[]>();
   let currentId: string | null = null;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = /^(\d{1,4})\s*(?:[.、:：)）])\s*(.+)$/.exec(line);
-    if (match && expected.has(match[1]!)) {
-      currentId = match[1]!;
-      buckets.set(currentId, [match[2]!.trim()]);
+    const match = /^(\d{1,4})\s*(?:[.、:：)）])\s*(.*)$/.exec(line);
+    if (match) {
+      const id = match[1]!;
+      if (!expected.has(id)) return null; // unexpected / extra numbered ID
+      if (buckets.has(id)) return null; // duplicate numbered ID
+      currentId = id;
+      buckets.set(id, [(match[2] ?? '').trim()]);
     } else if (currentId && buckets.has(currentId)) {
       buckets.get(currentId)!.push(line);
     }
   }
+  if (buckets.size !== expectedIds.length) return null;
   const out = new Map<string, string>();
   for (const id of expectedIds) {
     const parts = buckets.get(id);
@@ -985,7 +1099,7 @@ export async function translateBatchWithFallback(input: BatchTranslateInput): Pr
 
   let content = '';
   try {
-    content = parseOpenAiCompletionText(resp.responseText);
+    content = parseOpenAiCompletionText(resp.responseText, profile.apiKey);
   } catch {
     content = '';
   }

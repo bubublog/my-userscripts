@@ -125,6 +125,74 @@ export function resolveDeeplxRequestUrl(endpoint: string, apiKey: string): Deepl
   return { url: rawUrl, useBearer: trimmedKey.length > 0 };
 }
 
+const COMMON_PATH_SEGMENTS = new Set([
+  'translate', 'api', 'v1', 'v2', 'v3', 'deeplx', 'json', 'rpc', 'free', 'pro', 'web', 'app',
+  'service', 'services', 'rest', 'completions', 'chat', 'v1beta',
+]);
+
+function decodeSegmentSafe(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/** True when a non-placeholder path segment looks like an embedded credential/token. */
+export function isTokenLikePathSegment(segment: string, prevSegment = ''): boolean {
+  const decoded = decodeSegmentSafe(segment).trim();
+  if (!decoded || decoded === '{key}' || COMMON_PATH_SEGMENTS.has(decoded.toLowerCase())) return false;
+  const prevDecoded = decodeSegmentSafe(prevSegment).toLowerCase();
+  if (prevDecoded === 'key' || prevDecoded === 'token' || prevDecoded === 'auth') return decoded.length >= 3;
+  if (decoded.length >= 14) return true;
+  if (/^[0-9a-f]{8,}$/i.test(decoded)) return true;
+  if (decoded.length >= 6 && /\d/.test(decoded) && /[a-zA-Z]/.test(decoded)) return true;
+  return false;
+}
+
+export interface MaskedEndpointDisplay {
+  /** Safe human-readable string for placeholder / status display (never contains raw tokens). */
+  masked: string;
+  /** True if query parameters or path tokens were masked and the input must be hidden from `.value`. */
+  sensitive: boolean;
+}
+
+/**
+ * Produces a redacted display string for DeepLX (or query-bearing) endpoints containing path tokens
+ * or query strings. Safe placeholders like `{key}` remain visible for configuration guidance.
+ */
+export function maskEndpointForDisplay(raw: string): MaskedEndpointDisplay {
+  const scope = getEndpointScope(raw);
+  if (!scope) {
+    return {
+      masked: typeof raw === 'string' && raw.trim() ? '[端点地址格式待修正（含敏感参数或无效字符）]' : '',
+      sensitive: Boolean(typeof raw === 'string' && raw.trim()),
+    };
+  }
+  const segments = scope.url.pathname.split('/');
+  let pathSensitive = false;
+  const maskedSegments = segments.map((seg, idx) => {
+    if (!seg) return seg;
+    const prev = idx > 0 ? segments[idx - 1]! : '';
+    if (isTokenLikePathSegment(seg, prev)) {
+      pathSensitive = true;
+      return '***';
+    }
+    if (decodeSegmentSafe(seg) === '{key}') return '{key}';
+    return seg;
+  });
+  const maskedPath = maskedSegments.join('/') || '/';
+  const hasQuery = Boolean(scope.url.search && scope.url.search !== '?');
+  const sensitive = pathSensitive || hasQuery;
+  const masked = `${scope.origin}${maskedPath}${hasQuery ? '?***（查询参数已隐藏）' : ''}`;
+  return { masked, sensitive };
+}
+
+/** Form draft endpoint rule: untouched masked input preserves saved endpoint verbatim. */
+export function resolveEndpointFormValue(inputValue: string, savedEndpoint: string, endpointDirty: boolean): string {
+  return endpointDirty ? inputValue.trim() : savedEndpoint;
+}
+
 /** Pure non-cryptographic FNV-1a hex hash (sufficient for prompt/endpoint fingerprints & cache keys). */
 export function hashString(input: string): string {
   let hash = 0x811c9dc5;

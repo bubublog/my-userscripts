@@ -41,25 +41,88 @@ interface QueuedBlock {
   dir: 'en->zh' | 'zh->en';
 }
 
-/** Pure batch packer: ≤ maxCount items and ≤ maxChars characters per batch. */
+/**
+ * Splits oversized text into non-overlapping slices of length ≤ maxChars, preferring newline,
+ * sentence punctuation, then whitespace boundaries; falls back to hard slicing for unbroken runs.
+ * Invariant: `pieces.join('') === text` and every piece satisfies `1 <= length <= maxChars`.
+ */
+export function splitLongText(text: string, maxChars: number = MAX_BATCH_CHARS): string[] {
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.max(1, Math.floor(maxChars)) : MAX_BATCH_CHARS;
+  if (!text || text.length <= limit) return text ? [text] : [];
+  const pieces: string[] = [];
+  const minBoundary = Math.max(1, Math.floor(limit * 0.3));
+  let start = 0;
+  while (text.length - start > limit) {
+    const window = text.slice(start, start + limit);
+    let cut = -1;
+    const nl = window.lastIndexOf('\n');
+    if (nl >= minBoundary) {
+      cut = nl + 1;
+    } else {
+      const sentenceRe = /[.!?。！？；;]/g;
+      let match: RegExpExecArray | null;
+      while ((match = sentenceRe.exec(window)) !== null) {
+        if (match.index + 1 >= minBoundary) cut = match.index + 1;
+      }
+      if (cut === -1) {
+        const ws = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\t'));
+        if (ws >= minBoundary) cut = ws + 1;
+      }
+    }
+    const relativeEnd = cut > 0 && cut <= limit ? cut : limit;
+    pieces.push(text.slice(start, start + relativeEnd));
+    start += relativeEnd;
+  }
+  if (start < text.length) pieces.push(text.slice(start));
+  return pieces;
+}
+
+/** Joins translated chunks after all pieces succeed; returns null if any piece is missing. */
+export function joinTranslatedChunks(parts: readonly (string | undefined)[], targetLang: string): string | null {
+  if (!parts.length) return null;
+  const out: string[] = [];
+  for (const part of parts) {
+    if (typeof part !== 'string' || !part.trim()) return null;
+    out.push(part.trim());
+  }
+  return out.join(targetLang.toUpperCase() === 'EN' ? ' ' : '');
+}
+
+/**
+ * Pure strict batch packer: EVERY returned batch has ≤ maxCount items and total text length
+ * strictly ≤ maxChars. Oversized single segments are split into smaller cloned sub-items first.
+ */
 export function packIntoBatches<T extends { text: string }>(
   items: readonly T[],
   maxCount: number = MAX_BATCH_SEGMENTS,
   maxChars: number = MAX_BATCH_CHARS,
 ): T[][] {
+  const countLimit = Math.max(1, Math.floor(maxCount));
+  const charLimit = Math.max(1, Math.floor(maxChars));
+  const expanded: T[] = [];
+  for (const item of items) {
+    if (item.text.length <= charLimit) {
+      expanded.push(item);
+    } else {
+      for (const piece of splitLongText(item.text, charLimit)) {
+        expanded.push({ ...item, text: piece });
+      }
+    }
+  }
+
   const batches: T[][] = [];
   let current: T[] = [];
   let currentChars = 0;
-  for (const item of items) {
+  for (const item of expanded) {
     const len = item.text.length;
-    if (current.length > 0 && (current.length >= maxCount || currentChars + len > maxChars)) {
+    if (current.length > 0 && (current.length >= countLimit || currentChars + len > charLimit)) {
       batches.push(current);
       current = [];
       currentChars = 0;
     }
     current.push(item);
     currentChars += len;
-    if (current.length >= maxCount || currentChars >= maxChars) {
+    if (current.length >= countLimit || currentChars >= charLimit) {
       batches.push(current);
       current = [];
       currentChars = 0;
@@ -392,9 +455,30 @@ export class PageTranslator {
         candidates.push({ el, text, dir });
       }
       if (!candidates.length) continue;
-      const batches = packIntoBatches(candidates, MAX_BATCH_SEGMENTS, MAX_BATCH_CHARS);
-      const first = batches[0] ?? [];
-      const remaining = batches.slice(1).flat();
+      // Pack whole elements per HTTP batch size hints; oversized elements form a solo unit whose
+      // chunks are split, translated and atomically reassembled inside runBatch (never split across
+      // concurrent runBatch invocations, which could apply partial paragraph text).
+      const wholeBatches: QueuedBlock[][] = [];
+      let current: QueuedBlock[] = [];
+      let currentChars = 0;
+      for (const item of candidates) {
+        const len = item.text.length;
+        if (current.length > 0 && (current.length >= MAX_BATCH_SEGMENTS || currentChars + len > MAX_BATCH_CHARS)) {
+          wholeBatches.push(current);
+          current = [];
+          currentChars = 0;
+        }
+        current.push(item);
+        currentChars += len;
+        if (len > MAX_BATCH_CHARS) {
+          wholeBatches.push(current);
+          current = [];
+          currentChars = 0;
+        }
+      }
+      if (current.length) wholeBatches.push(current);
+      const first = wholeBatches[0] ?? [];
+      const remaining = wholeBatches.slice(1).flat();
       for (let i = remaining.length - 1; i >= 0; i--) {
         q.unshift(remaining[i]!.el);
         this.queuedSet.add(remaining[i]!.el);
@@ -437,29 +521,35 @@ export class PageTranslator {
     const dir = batch[0]!.dir;
     const { source, target } = directionLangs(dir);
 
-    const results = new Map<string, string>();
-    const ids = new Map<HTMLElement, string>();
+    const pieceResults = new Map<string, string>();
     const misses: BatchItem[] = [];
     const missKeys = new Map<string, string>();
+    const plans: Array<{ el: HTMLElement; fullText: string; pieceIds: string[] }> = [];
 
-    batch.forEach((item, idx) => {
-      const id = String(idx + 1);
-      ids.set(item.el, id);
-      const key = this.cacheKeyFor(profile, item.text, dir);
-      const cached = this.options.cache.get(key);
-      if (cached !== undefined) results.set(id, cached);
-      else {
-        misses.push({ id, text: item.text });
-        missKeys.set(id, key);
+    let pieceSeq = 0;
+    for (const item of batch) {
+      const pieces = splitLongText(item.text, MAX_BATCH_CHARS);
+      const pieceIds: string[] = [];
+      for (const piece of pieces) {
+        const pid = `p${++pieceSeq}`;
+        pieceIds.push(pid);
+        const key = this.cacheKeyFor(profile, piece, dir);
+        const cached = this.options.cache.get(key);
+        if (cached !== undefined) pieceResults.set(pid, cached);
+        else {
+          misses.push({ id: pid, text: piece });
+          missKeys.set(pid, key);
+        }
       }
-    });
+      plans.push({ el: item.el, fullText: item.text, pieceIds });
+    }
 
     const controller = new AbortController();
     this.activeControllers.add(controller);
 
     try {
       if (misses.length) {
-        // Pack misses per ≤8 / ≤3000 rule (cached hits do not consume HTTP batch slots).
+        // Every piece is already <= MAX_BATCH_CHARS; packIntoBatches enforces strict <=8 / <=3000 HTTP payloads.
         const missGroups = packIntoBatches(misses, MAX_BATCH_SEGMENTS, MAX_BATCH_CHARS);
         for (const group of missGroups) {
           if (controller.signal.aborted || epoch !== this.pageEpoch) break;
@@ -472,18 +562,18 @@ export class PageTranslator {
             requestFn: this.options.requestFn,
             concurrency: 1, // outer runningBatches <= 2 -> global HTTP concurrency <= 2
           });
-          for (const [id, translated] of batchResult) results.set(id, translated);
+          for (const [id, translated] of batchResult) pieceResults.set(id, translated);
         }
-        for (const [id, key] of missKeys) {
-          const val = results.get(id);
+        for (const [pid, key] of missKeys) {
+          const val = pieceResults.get(pid);
           if (val) this.options.cache.set(key, val);
         }
       }
 
       if (epoch !== this.pageEpoch || !this.enabled || this.destroyed || controller.signal.aborted) return;
-      for (const item of batch) {
-        const text = results.get(ids.get(item.el)!);
-        if (text) this.applyTranslation(item.el, item.text, text);
+      for (const plan of plans) {
+        const joined = joinTranslatedChunks(plan.pieceIds.map((pid) => pieceResults.get(pid)), target);
+        if (joined) this.applyTranslation(plan.el, plan.fullText, joined);
       }
       if (this.queues['en->zh'].length + this.queues['zh->en'].length === 0) {
         this.statusText = `本页可见段落已翻译（共 ${this.translatedCount} 段，已用 ${this.usedChars}/${this.budget} 字符）`;
