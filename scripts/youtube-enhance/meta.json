@@ -1,0 +1,10 @@
+{
+  "name": "YouTube 省心观影增强",
+  "namespace": "my-userscripts",
+  "version": "0.1.0",
+  "description": "YouTube 省心观影增强：Shorts/干扰净化、主播放器画质/原声/中文字幕/影院模式偏好、倍速记忆、挂机防打扰与网速换算、轻量设置面板",
+  "match": ["https://www.youtube.com/*"],
+  "grant": ["none"],
+  "runAt": "document-idle",
+  "noframes": true
+}

@@ -43,8 +43,8 @@ function metaToHeader(meta) {
     const tag = entries.get(key) ?? key;
     const value = data[key];
     for (const item of Array.isArray(value) ? value : [value]) {
-      if (item === undefined || item === null || item === '') continue;
-      lines.push(`// @${tag} ${item}`);
+      if (item === undefined || item === null || item === '' || item === false) continue;
+      lines.push(item === true ? `// @${tag}` : `// @${tag} ${item}`);
     }
   }
   lines.push('// ==/UserScript==');
