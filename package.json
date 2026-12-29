@@ -10,7 +10,10 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "dev": "node tools/build.mjs --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:newtab": "node extensions/minimal-newtab/build.mjs",
+    "typecheck:newtab": "tsc -p extensions/minimal-newtab",
+    "test:newtab": "node --test \"extensions/minimal-newtab/spec/*.case.ts\""
   },
   "engines": {
     "node": ">=26"

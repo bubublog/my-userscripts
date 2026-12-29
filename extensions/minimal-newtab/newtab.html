@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>新标签页</title>
+    <link rel="icon" type="image/png" href="./icons/icon32.png">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./newtab.js" defer></script>
+  </head>
+  <body>
+    <div class="wallpaper-layer" aria-hidden="true">
+      <div class="wallpaper-gradient"></div>
+      <img id="wallpaper-img" class="wallpaper-img" alt="" decoding="async">
+    </div>
+    <div id="wallpaper-scrim" class="wallpaper-scrim" aria-hidden="true"></div>
+
+    <div class="app-shell">
+      <header class="top-bar">
+        <div class="top-left">
+          <p id="wallpaper-credit" class="wallpaper-credit" hidden></p>
+        </div>
+        <div class="top-actions">
+          <button type="button" id="theme-toggle" class="glass-btn" aria-label="切换主题（当前跟随系统）" title="切换主题">
+            <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path id="theme-toggle-path" d="M4 5.5h16v11H4zM8.5 20h7M12 16.5V20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="theme-toggle-label">跟随系统</span>
+          </button>
+          <button type="button" id="open-settings" class="glass-btn" aria-label="打开设置" title="设置">
+            <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h4m4 0h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+            <span>设置</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <section id="clock-section" class="clock-section" aria-label="时间与日期">
+          <time id="clock-time" class="clock-time"></time>
+          <p id="clock-date" class="clock-date"></p>
+        </section>
+
+        <section class="search-section" aria-label="搜索">
+          <form id="search-form" class="search-box" role="search" autocomplete="off">
+            <div class="engine-picker">
+              <button type="button" id="engine-button" class="engine-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="engine-menu">
+                <span id="engine-badge" class="engine-badge" aria-hidden="true">G</span>
+                <span id="engine-name" class="engine-name">Google</span>
+                <svg class="chevron-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6 3.5 3.5L11.5 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div id="engine-menu" class="engine-menu" role="listbox" aria-label="搜索引擎" hidden></div>
+            </div>
+            <input id="search-input" class="search-input" type="text" name="q" placeholder="输入关键词搜索…" autocomplete="off" spellcheck="false" aria-label="搜索关键词">
+            <button type="submit" class="search-submit" aria-label="搜索" title="搜索">
+              <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+            </button>
+          </form>
+          <p class="search-hint"><kbd>/</kbd> 聚焦搜索 · 输入框内 <kbd>Tab</kbd> 切换引擎</p>
+        </section>
+
+        <section class="shortcuts-section" aria-label="网址捷径">
+          <div class="group-bar-wrap">
+            <div id="group-bar" class="group-bar" role="tablist" aria-label="捷径分组"></div>
+            <div class="group-actions">
+              <button type="button" id="add-group-btn" class="glass-icon-btn" aria-label="新增分组" title="新增分组">
+                <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              </button>
+              <button type="button" id="manage-group-btn" class="glass-icon-btn" aria-label="重命名或删除当前分组" title="管理当前分组">
+                <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true"><path d="m12.8 3.7 3.5 3.5-9.3 9.3-4 .5.5-4 9.3-9.3Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="grid-panel glass-panel">
+            <div id="shortcut-grid" class="shortcut-grid"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="context-menu" class="context-menu" role="menu" aria-label="捷径操作" hidden></div>
+
+    <dialog id="shortcut-dialog" class="modal" aria-labelledby="shortcut-dialog-title">
+      <form id="shortcut-form" class="dialog-form" novalidate>
+        <div class="dialog-header">
+          <h2 id="shortcut-dialog-title">添加捷径</h2>
+          <button type="button" class="icon-close" data-close-dialog aria-label="关闭">
+            <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <div class="form-body">
+          <label class="field-label" for="shortcut-name">名称</label>
+          <input id="shortcut-name" class="text-input" type="text" maxlength="60" required placeholder="例如 GitHub">
+
+          <label class="field-label" for="shortcut-url">网址（http 或 https）</label>
+          <input id="shortcut-url" class="text-input" type="url" required placeholder="https://github.com">
+
+          <div class="field-grid">
+            <div>
+              <label class="field-label" for="shortcut-icon-text">图标文字（可选）</label>
+              <input id="shortcut-icon-text" class="text-input" type="text" maxlength="4" placeholder="默认取首字">
+            </div>
+            <div>
+              <label class="field-label" for="shortcut-bg-color">图标底色（Hex，可选）</label>
+              <input id="shortcut-bg-color" class="text-input" type="text" maxlength="7" placeholder="#2F7C74">
+            </div>
+          </div>
+
+          <label class="check-row" for="shortcut-use-favicon">
+            <input id="shortcut-use-favicon" type="checkbox" checked>
+            <span>优先使用浏览器网站图标（加载失败自动降级为文字图标）</span>
+          </label>
+
+          <div class="upload-row">
+            <div id="icon-preview" class="icon-preview" aria-hidden="true"></div>
+            <div class="upload-controls">
+              <label class="secondary-btn file-trigger" for="shortcut-icon-file">上传本地图标</label>
+              <input id="shortcut-icon-file" class="visually-hidden-file" type="file" accept="image/png,image/jpeg,image/webp">
+              <button type="button" id="clear-icon-data" class="text-btn">清除自定义图标</button>
+              <p class="field-hint">支持 PNG / JPEG / WebP，原图不超过 2 MiB，自动重编码为 96×96 PNG</p>
+            </div>
+          </div>
+          <p id="shortcut-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+          <button type="submit" class="primary-btn">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="group-dialog" class="modal" aria-labelledby="group-dialog-title">
+      <form id="group-form" class="dialog-form" novalidate>
+        <div class="dialog-header">
+          <h2 id="group-dialog-title">新增分组</h2>
+          <button type="button" class="icon-close" data-close-dialog aria-label="关闭">
+            <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <div class="form-body">
+          <label class="field-label" for="group-name">分组名称</label>
+          <input id="group-name" class="text-input" type="text" maxlength="30" required placeholder="例如 工作与文档">
+          <p id="group-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <div class="dialog-actions dialog-actions-split">
+          <button type="button" id="delete-group-btn" class="danger-btn" hidden>删除当前分组</button>
+          <div class="actions-right">
+            <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+            <button type="submit" class="primary-btn">保存</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="move-dialog" class="modal modal-compact" aria-labelledby="move-dialog-title">
+      <div class="dialog-header">
+        <h2 id="move-dialog-title">移动到分组</h2>
+        <button type="button" class="icon-close" data-close-dialog aria-label="关闭">
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="form-body">
+        <div id="move-group-list" class="move-group-list"></div>
+      </div>
+    </dialog>
+
+    <dialog id="settings-dialog" class="modal modal-wide" aria-labelledby="settings-title">
+      <div class="dialog-header">
+        <h2 id="settings-title" tabindex="-1">设置</h2>
+        <button type="button" class="icon-close" data-close-dialog aria-label="关闭设置">
+          <svg class="icon-svg" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="settings-body">
+        <section class="settings-section">
+          <h3>外观与主题</h3>
+          <div class="segmented" role="radiogroup" aria-label="主题模式">
+            <label class="segment"><input type="radio" name="theme-mode" value="system"><span>跟随系统</span></label>
+            <label class="segment"><input type="radio" name="theme-mode" value="light"><span>浅色</span></label>
+            <label class="segment"><input type="radio" name="theme-mode" value="dark"><span>深色</span></label>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3>时钟</h3>
+          <label class="check-row" for="set-show-clock">
+            <input id="set-show-clock" type="checkbox">
+            <span>在首页显示时钟与日期</span>
+          </label>
+          <label class="check-row" for="set-show-seconds">
+            <input id="set-show-seconds" type="checkbox">
+            <span>显示秒数（24 小时制）</span>
+          </label>
+        </section>
+
+        <section class="settings-section">
+          <h3>搜索</h3>
+          <div class="segmented" role="radiogroup" aria-label="搜索结果打开方式">
+            <label class="segment"><input type="radio" name="open-target" value="current"><span>当前标签页打开</span></label>
+            <label class="segment"><input type="radio" name="open-target" value="new"><span>新标签页打开</span></label>
+          </div>
+          <p class="field-hint">模板支持 <code>%s</code> 占位符；若不含 <code>%s</code>，将在末尾直接拼接编码后的关键词。</p>
+          <ul id="engine-list" class="engine-list"></ul>
+          <div class="engine-add-grid">
+            <input id="new-engine-name" class="text-input" type="text" maxlength="24" placeholder="引擎名称，例如 豆瓣" aria-label="新引擎名称">
+            <input id="new-engine-template" class="text-input" type="text" placeholder="https://www.douban.com/search?cat=1001&q=%s" aria-label="新引擎模板">
+            <button type="button" id="add-engine-btn" class="secondary-btn">添加引擎</button>
+          </div>
+          <p id="engine-error" class="form-error" role="alert" hidden></p>
+        </section>
+
+        <section class="settings-section">
+          <h3>壁纸</h3>
+          <label class="check-row" for="set-wallpaper-enabled">
+            <input id="set-wallpaper-enabled" type="checkbox">
+            <span>开启 Bing 每日一图（关闭后使用纯主题渐变）</span>
+          </label>
+          <div class="inline-actions">
+            <button type="button" id="refresh-wallpaper-btn" class="secondary-btn">手动刷新壁纸</button>
+            <span id="wallpaper-settings-status" class="muted-text" role="status"></span>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h3>备份与导入</h3>
+          <div class="backup-buttons">
+            <button type="button" id="export-backup-btn" class="secondary-btn">导出本扩展备份</button>
+            <label class="secondary-btn file-trigger" for="import-self-input">导入本扩展备份</label>
+            <input id="import-self-input" class="visually-hidden-file" type="file" accept=".json,application/json">
+            <label class="secondary-btn file-trigger" for="import-itab-input">导入 iTab 数据</label>
+            <input id="import-itab-input" class="visually-hidden-file" type="file" accept=".itabdata,.json,application/json,application/octet-stream">
+          </div>
+          <p class="field-hint">iTab 导入支持 .itabdata / .json（≤ 10 MiB），自动剥离远程图标外链，组件与小部件安全跳过。壁纸缓存不随备份导出。</p>
+
+          <div id="import-preview" class="import-preview" hidden>
+            <h4 id="import-preview-title">导入预览</h4>
+            <p id="import-preview-summary" class="preview-summary"></p>
+            <p id="import-preview-stats" class="muted-text"></p>
+            <div class="segmented" role="radiogroup" aria-label="导入方式">
+              <label class="segment"><input type="radio" name="import-mode" value="merge" checked><span>合并（按网址去重）</span></label>
+              <label class="segment"><input type="radio" name="import-mode" value="overwrite"><span>覆盖现有分组</span></label>
+            </div>
+            <label id="overwrite-confirm-row" class="check-row" for="overwrite-confirm-check" hidden>
+              <input id="overwrite-confirm-check" type="checkbox">
+              <span>我已查看上方预览，确认覆盖现有分组与捷径</span>
+            </label>
+            <div class="dialog-actions">
+              <button type="button" id="cancel-import-btn" class="secondary-btn">取消导入</button>
+              <button type="button" id="apply-import-btn" class="primary-btn">确认导入</button>
+            </div>
+          </div>
+          <p id="settings-message" class="settings-message" role="status" hidden></p>
+        </section>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>
