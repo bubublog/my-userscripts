@@ -14,6 +14,8 @@ export const STORAGE_KEYS = {
   followLock: 'mve:v1:followLock',
   followBackoffUntil: 'mve:v1:followBackoffUntil',
   subtitleCache: 'mve:v1:subtitleCache',
+  webdavConfig: 'mve:v1:webdavConfig',
+  syncMeta: 'mve:v1:syncMeta',
 } as const;
 
 export const RESUME_MAX_ENTRIES = 500;

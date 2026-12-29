@@ -12,7 +12,7 @@ const QUICK_SEEKS: ReadonlyArray<{ delta: number; label: string }> = [
   { delta: 60, label: '+60s' },
 ];
 
-export type LibraryToolbarAction = 'favorite' | 'follow' | 'subtitle' | 'library';
+export type LibraryToolbarAction = 'favorite' | 'follow' | 'subtitle' | 'library' | 'sync';
 
 export interface EnhanceUiOptions {
   onOpenLibrary?: (action: LibraryToolbarAction) => void;
@@ -79,6 +79,7 @@ export function createEnhanceUi(controller: PlayerController, options: EnhanceUi
       makeButton(bar, '收藏/评分', '收藏当前影片、评分与笔记', () => options.onOpenLibrary?.('favorite'));
       makeButton(bar, '关注女优', '关注/取关本片女优与追番管理', () => options.onOpenLibrary?.('follow'));
       makeButton(bar, '本地字幕', '导入或调整离线字幕', () => options.onOpenLibrary?.('subtitle'));
+      makeButton(bar, '云同步', '坚果云 WebDAV 双向同步设置', () => options.onOpenLibrary?.('sync'));
       libraryBtn = makeButton(bar, libraryButtonLabel(options.getUnreadCount?.() ?? 0), '打开本地片库与观影看板', () => options.onOpenLibrary?.('library'));
     }
 

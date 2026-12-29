@@ -113,6 +113,20 @@ export interface SubtitleCacheEntry {
 
 export type DailyBucket = Record<string, number>;
 
+export interface WebdavConfig {
+  endpointUrl: string;
+  username: string;
+  password: string;
+  remotePath: string;
+}
+
+export interface WebdavSyncMeta {
+  etag: string;
+  lastSyncAt: number;
+  lastStatus: string;
+  lastError: string;
+}
+
 export interface MovieMeta {
   /** Normalized cross-mirror code key, e.g. SSIS-001. */
   movieId: string;

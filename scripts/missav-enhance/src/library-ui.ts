@@ -12,11 +12,15 @@ import { followActress, isFollowRefreshing, markAllFollowsRead, markFollowRead, 
 // @ts-expect-error -- bundled by esbuild
 import { SUBTITLE_FILE_MAX_BYTES, type SubtitleTrackController } from './subtitle.ts';
 // @ts-expect-error -- bundled by esbuild
+import { DEFAULT_WEBDAV_ENDPOINT, loadWebdavConfig, loadWebdavSyncMeta, saveWebdavConfig, syncWithWebdav, testWebdavConnection } from './webdav.ts';
+// @ts-expect-error -- bundled by esbuild
+import { downloadRemoteSubtitle, searchRemoteSubtitles, type RemoteSubtitleCandidate } from './subtitle-remote.ts';
+// @ts-expect-error -- bundled by esbuild
 import { libraryButtonLabel, type LibraryToolbarAction } from './ui.ts';
 
-export const LIBRARY_CSS = `.mve-card-badge{position:absolute;top:4px;left:4px;z-index:4;pointer-events:none;padding:1px 5px;border-radius:4px;font:600 10px/1.4 system-ui,sans-serif;background:rgba(24,24,27,.86);color:#e4e4e7;border:1px solid rgba(255,255,255,.16)}.mve-card-badge.is-unread{background:rgba(225,29,72,.94);color:#fff;border-color:#e11d48}.mve-float-launcher{position:fixed;right:16px;bottom:18px;z-index:2147483000;border:1px solid rgba(255,255,255,.18);border-radius:20px;padding:7px 13px;background:rgba(24,24,27,.95);color:#f4f4f5;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.35)}.mve-float-launcher.is-unread{border-color:#e11d48;color:#fda4af}.mve-lib-panel{width:min(920px,calc(100vw - 28px));max-height:min(86vh,860px);display:flex;flex-direction:column;box-sizing:border-box;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#18181b;color:#e4e4e7;box-shadow:0 22px 64px rgba(0,0,0,.58);font:13px/1.5 system-ui,sans-serif}.mve-lib-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 8px}.mve-lib-head h2{margin:0;font-size:16px;color:#fafafa}.mve-lib-warn{margin:0 16px 8px;padding:7px 10px;border-radius:6px;background:rgba(217,119,6,.16);color:#fcd34d}.mve-lib-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 10px;border-bottom:1px solid rgba(255,255,255,.08)}.mve-lib-tabs button,.mve-lib-btn{appearance:none;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:#27272a;color:#e4e4e7;padding:5px 10px;font:inherit;cursor:pointer}.mve-lib-tabs button.is-active,.mve-lib-btn.is-active{background:#e11d48!important;border-color:#e11d48!important;color:#fff!important}.mve-lib-btn:disabled{opacity:.5;cursor:default}.mve-lib-body{padding:12px 16px 16px;overflow-y:auto}.mve-lib-status{padding:6px 16px;min-height:18px;border-top:1px solid rgba(255,255,255,.08);color:#a1a1aa;font-size:12px}.mve-sec{margin-bottom:14px;padding:10px 12px;border:1px solid rgba(255,255,255,.09);border-radius:8px;background:rgba(255,255,255,.025)}.mve-sec h3{margin:0 0 8px;font-size:14px;color:#fafafa}.mve-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px}.mve-stat{padding:10px;border-radius:8px;background:#27272a}.mve-stat b{display:block;font-size:18px;color:#fff}.mve-stat span{color:#a1a1aa;font-size:12px}.mve-heat-wrap{overflow-x:auto;padding-bottom:4px}.mve-heat{display:grid;grid-template-rows:repeat(7,12px);grid-auto-flow:column;gap:2px;width:max-content}.mve-heat i{display:block;width:12px;height:12px;border-radius:2px;background:#27272a}.mve-heat i.pad{background:transparent}.mve-heat i.l1{background:#4c0519}.mve-heat i.l2{background:#be123c}.mve-heat i.l3{background:#fb7185}.mve-legend{display:flex;align-items:center;gap:4px;margin-top:6px;color:#a1a1aa;font-size:11px}.mve-legend i{width:11px;height:11px;border-radius:2px;display:inline-block}.mve-ranks{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}.mve-rank{display:grid;grid-template-columns:minmax(70px,1fr) 1.2fr auto;align-items:center;gap:6px;margin:4px 0;font-size:12px}.mve-rank-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mve-track{height:8px;border-radius:4px;background:#27272a;overflow:hidden}.mve-fill{height:100%;background:#e11d48;border-radius:4px}.mve-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)}.mve-row-main{min-width:0;flex:1 1 220px}.mve-row-main a{color:#e4e4e7;text-decoration:none;font-weight:600}.mve-row-main a:hover{text-decoration:underline;color:#fb7185}.mve-sub{color:#a1a1aa;font-size:12px;word-break:break-word}.mve-acts{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.mve-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px 12px;margin:8px 0}.mve-grid label{display:flex;flex-direction:column;gap:3px;color:#d4d4d8;font-size:12px}.mve-lib-panel input[type=text],.mve-lib-panel input[type=number],.mve-lib-panel select,.mve-lib-panel textarea{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:#27272a;color:#f4f4f5;font:inherit}.mve-lib-panel textarea{min-height:64px;resize:vertical}.mve-ck{display:inline-flex!important;flex-direction:row!important;align-items:center;gap:6px;margin-right:10px;cursor:pointer}.mve-ck input{accent-color:#e11d48}.mve-drop{border:1px dashed rgba(255,255,255,.28);border-radius:8px;padding:14px;text-align:center;color:#d4d4d8;cursor:pointer;margin:8px 0}.mve-drop.is-drag{border-color:#fb7185;background:rgba(225,29,72,.1)}.mve-pill{display:inline-block;padding:1px 6px;margin-left:6px;border-radius:10px;background:#e11d48;color:#fff;font-size:11px}.mve-muted{color:#a1a1aa;font-size:12px}.mve-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.mve-lib-panel textarea.mve-cmd{min-height:72px;margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}`;
+export const LIBRARY_CSS = `.mve-card-badge{position:absolute;top:4px;left:4px;z-index:4;pointer-events:none;padding:1px 5px;border-radius:4px;font:600 10px/1.4 system-ui,sans-serif;background:rgba(24,24,27,.86);color:#e4e4e7;border:1px solid rgba(255,255,255,.16)}.mve-card-badge.is-unread{background:rgba(225,29,72,.94);color:#fff;border-color:#e11d48}.mve-float-launcher{position:fixed;right:16px;bottom:18px;z-index:2147483000;border:1px solid rgba(255,255,255,.18);border-radius:20px;padding:7px 13px;background:rgba(24,24,27,.95);color:#f4f4f5;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.35)}.mve-float-launcher.is-unread{border-color:#e11d48;color:#fda4af}.mve-lib-panel{width:min(920px,calc(100vw - 28px));max-height:min(86vh,860px);display:flex;flex-direction:column;box-sizing:border-box;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#18181b;color:#e4e4e7;box-shadow:0 22px 64px rgba(0,0,0,.58);font:13px/1.5 system-ui,sans-serif}.mve-lib-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 8px}.mve-lib-head h2{margin:0;font-size:16px;color:#fafafa}.mve-lib-warn{margin:0 16px 8px;padding:7px 10px;border-radius:6px;background:rgba(217,119,6,.16);color:#fcd34d}.mve-lib-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 10px;border-bottom:1px solid rgba(255,255,255,.08)}.mve-lib-tabs button,.mve-lib-btn{appearance:none;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:#27272a;color:#e4e4e7;padding:5px 10px;font:inherit;cursor:pointer}.mve-lib-tabs button.is-active,.mve-lib-btn.is-active{background:#e11d48!important;border-color:#e11d48!important;color:#fff!important}.mve-lib-btn:disabled{opacity:.5;cursor:default}.mve-lib-body{padding:12px 16px 16px;overflow-y:auto}.mve-lib-status{padding:6px 16px;min-height:18px;border-top:1px solid rgba(255,255,255,.08);color:#a1a1aa;font-size:12px}.mve-sec{margin-bottom:14px;padding:10px 12px;border:1px solid rgba(255,255,255,.09);border-radius:8px;background:rgba(255,255,255,.025)}.mve-sec h3{margin:0 0 8px;font-size:14px;color:#fafafa}.mve-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px}.mve-stat{padding:10px;border-radius:8px;background:#27272a}.mve-stat b{display:block;font-size:18px;color:#fff}.mve-stat span{color:#a1a1aa;font-size:12px}.mve-heat-wrap{overflow-x:auto;padding-bottom:4px}.mve-heat{display:grid;grid-template-rows:repeat(7,12px);grid-auto-flow:column;gap:2px;width:max-content}.mve-heat i{display:block;width:12px;height:12px;border-radius:2px;background:#27272a}.mve-heat i.pad{background:transparent}.mve-heat i.l1{background:#4c0519}.mve-heat i.l2{background:#be123c}.mve-heat i.l3{background:#fb7185}.mve-legend{display:flex;align-items:center;gap:4px;margin-top:6px;color:#a1a1aa;font-size:11px}.mve-legend i{width:11px;height:11px;border-radius:2px;display:inline-block}.mve-ranks{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}.mve-rank{display:grid;grid-template-columns:minmax(70px,1fr) 1.2fr auto;align-items:center;gap:6px;margin:4px 0;font-size:12px}.mve-rank-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mve-track{height:8px;border-radius:4px;background:#27272a;overflow:hidden}.mve-fill{height:100%;background:#e11d48;border-radius:4px}.mve-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)}.mve-row-main{min-width:0;flex:1 1 220px}.mve-row-main a{color:#e4e4e7;text-decoration:none;font-weight:600}.mve-row-main a:hover{text-decoration:underline;color:#fb7185}.mve-sub{color:#a1a1aa;font-size:12px;word-break:break-word}.mve-acts{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.mve-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px 12px;margin:8px 0}.mve-grid label{display:flex;flex-direction:column;gap:3px;color:#d4d4d8;font-size:12px}.mve-lib-panel input[type=text],.mve-lib-panel input[type=password],.mve-lib-panel input[type=number],.mve-lib-panel select,.mve-lib-panel textarea{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:#27272a;color:#f4f4f5;font:inherit}.mve-lib-panel textarea{min-height:64px;resize:vertical}.mve-ck{display:inline-flex!important;flex-direction:row!important;align-items:center;gap:6px;margin-right:10px;cursor:pointer}.mve-ck input{accent-color:#e11d48}.mve-drop{border:1px dashed rgba(255,255,255,.28);border-radius:8px;padding:14px;text-align:center;color:#d4d4d8;cursor:pointer;margin:8px 0}.mve-drop.is-drag{border-color:#fb7185;background:rgba(225,29,72,.1)}.mve-pill{display:inline-block;padding:1px 6px;margin-left:6px;border-radius:10px;background:#e11d48;color:#fff;font-size:11px}.mve-muted{color:#a1a1aa;font-size:12px}.mve-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.mve-lib-panel textarea.mve-cmd{min-height:72px;margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}`;
 
-export type LibraryTab = 'dashboard' | 'collections' | 'follows' | 'subtitles';
+export type LibraryTab = 'dashboard' | 'collections' | 'follows' | 'subtitles' | 'sync';
 export interface LibraryUiContext {
   getMovieMeta: () => MovieMeta | null;
   getSubtitleController: () => SubtitleTrackController | null;
@@ -136,10 +140,27 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
   let overlay: HTMLDivElement | null = null, panel: HTMLDivElement | null = null, warnBox: HTMLDivElement | null = null;
   let bodyBox: HTMLDivElement | null = null, statusBox: HTMLDivElement | null = null;
   let modalAbort: AbortController | null = null;
+  let opAbort: AbortController | null = null;
+  let opToken = 0;
   let activeTab: LibraryTab = 'dashboard', selectedPlaylistId: string | null = null, disposed = false;
+  let remoteCandidates: RemoteSubtitleCandidate[] = [], remoteErrors: string[] = [], remoteQuery = '';
+  let remoteSearching = false, remoteMountingUrl = '';
+
+  function cancelAsyncOps(): void {
+    opToken++;
+    opAbort?.abort();
+    opAbort = null;
+    remoteSearching = false;
+    remoteMountingUrl = '';
+  }
+  function beginAsyncOp(): { signal: AbortSignal; token: number } {
+    cancelAsyncOps();
+    opAbort = new AbortController();
+    return { signal: opAbort.signal, token: opToken };
+  }
 
   const tabFor = (a?: LibraryToolbarAction): LibraryTab =>
-    a === 'favorite' ? 'collections' : a === 'follow' ? 'follows' : a === 'subtitle' ? 'subtitles' : 'dashboard';
+    a === 'favorite' ? 'collections' : a === 'follow' ? 'follows' : a === 'subtitle' ? 'subtitles' : a === 'sync' ? 'sync' : 'dashboard';
   const onSignal = (): AddEventListenerOptions | undefined => modalAbort ? { signal: modalAbort.signal } : undefined;
 
   function btn(label: string, onClick: () => void, active = false): HTMLButtonElement {
@@ -179,6 +200,7 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
   }
   function closeLibrary(): void {
     if (!overlay) return;
+    cancelAsyncOps();
     modalAbort?.abort(); modalAbort = null;
     overlay.remove(); overlay = null; panel = null; warnBox = null; bodyBox = null; statusBox = null;
     ctx.setModalRoot(null);
@@ -211,18 +233,19 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
     if (!panel || !warnBox) return;
     for (const child of Array.from(panel.children)) if (!child.classList.contains('mve-lib-head') && child !== warnBox) child.remove();
     const tabs = el('div', 'mve-lib-tabs');
-    for (const [id, label] of [['dashboard', '观影看板'], ['collections', '收藏与片单'], ['follows', '追番关注'], ['subtitles', '字幕与导出']] as const) {
+    for (const [id, label] of [['dashboard', '观影看板'], ['collections', '收藏与片单'], ['follows', '追番关注'], ['subtitles', '字幕与导出'], ['sync', '云同步']] as const) {
       const b = el('button', activeTab === id ? 'is-active' : '', label); b.type = 'button';
-      b.addEventListener('click', () => { activeTab = id; renderBody(); }, onSignal());
+      b.addEventListener('click', () => { if (activeTab !== id) { cancelAsyncOps(); activeTab = id; renderBody(); } }, onSignal());
       tabs.appendChild(b);
     }
     bodyBox = el('div', 'mve-lib-body'); statusBox = el('div', 'mve-lib-status'); statusBox.setAttribute('role', 'status');
-    statusBox.textContent = '所有数据仅保存在本机。';
+    statusBox.textContent = '本地数据默认仅存本机；云同步仅在手动点击后执行。';
     panel.append(tabs, bodyBox, statusBox);
     try {
       if (activeTab === 'dashboard') renderDashboard(bodyBox);
       else if (activeTab === 'collections') renderCollections(bodyBox);
       else if (activeTab === 'follows') renderFollows(bodyBox);
+      else if (activeTab === 'sync') renderSync(bodyBox);
       else renderSubtitles(bodyBox);
     } catch (err) { bodyBox.appendChild(el('p', 'mve-muted', `加载失败：${err instanceof Error ? err.message : String(err)}`)); }
     updateWarn();
@@ -463,6 +486,86 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
       } else sec.appendChild(el('div', 'mve-muted', '当前未挂载本地字幕。导入后会自动记忆，下次播放本片自动恢复。'));
     }
 
+    const onlineSec = section(root, '在线搜索字幕（SubtitleCat / AVSubtitles）');
+    onlineSec.appendChild(el('div', 'mve-muted', '双源独立检索、互不影响；下载后经原生字幕轨挂载并自动缓存。'));
+    const queryI = inp(remoteQuery || meta?.movieId || '');
+    queryI.placeholder = '输入番号（如 SSIS-001）'; queryI.maxLength = 80; queryI.style.flex = '1 1 200px';
+    const onlineActs = el('div', 'mve-acts');
+    const searchBtn = btn(remoteSearching ? '搜索中…' : '在线搜索字幕', () => { void runSearch(); });
+    searchBtn.disabled = remoteSearching;
+    onlineActs.append(queryI, searchBtn);
+    onlineSec.appendChild(onlineActs);
+    for (const errText of remoteErrors) onlineSec.appendChild(el('div', 'mve-sub', errText));
+    if (!meta || !subCtl) onlineSec.appendChild(el('div', 'mve-muted', '当前不在影片播放页，可搜索字幕；「挂载」需在播放页使用。'));
+    if (!remoteCandidates.length && !remoteSearching) onlineSec.appendChild(el('div', 'mve-muted', '暂无候选字幕，输入番号后点击搜索。'));
+    for (const cand of remoteCandidates.slice(0, 30)) {
+      const row = el('div', 'mve-row'), main = el('div', 'mve-row-main');
+      const a = el('a', '', cand.title || cand.fileName);
+      a.href = cand.detailUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      main.append(a, el('div', 'mve-sub', `${cand.fileName} · 语言 ${cand.lang} · 来源 ${cand.source === 'subtitlecat' ? 'SubtitleCat' : 'AVSubtitles'}`));
+      const acts = el('div', 'mve-acts');
+      const mountBtn = btn('挂载', () => { void runMount(cand); });
+      mountBtn.disabled = !meta || !subCtl || remoteMountingUrl !== '';
+      acts.appendChild(mountBtn); row.append(main, acts); onlineSec.appendChild(row);
+    }
+
+    async function runSearch(): Promise<void> {
+      const q = queryI.value.trim();
+      if (!q) { setStatus('请先输入要搜索的番号'); return; }
+      const { signal, token } = beginAsyncOp();
+      remoteQuery = q; remoteSearching = true;
+      setStatus(`正在 SubtitleCat / AVSubtitles 搜索「${q}」…`);
+      let message = '';
+      try {
+        const res = await searchRemoteSubtitles(q, { signal });
+        if (signal.aborted || !overlay || token !== opToken || activeTab !== 'subtitles') return;
+        remoteCandidates = res.candidates; remoteErrors = res.errors;
+        message = remoteCandidates.length
+          ? `找到 ${remoteCandidates.length} 个字幕候选${remoteErrors.length ? `（${remoteErrors.length} 个源搜索失败）` : ''}`
+          : (remoteErrors.length ? remoteErrors.join('；') : '未找到匹配的字幕');
+      } catch (err) {
+        if (signal.aborted || !overlay || token !== opToken || activeTab !== 'subtitles') return;
+        remoteCandidates = []; remoteErrors = [];
+        message = `字幕搜索失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        if (token === opToken) remoteSearching = false;
+      }
+      if (!signal.aborted && overlay && token === opToken && activeTab === 'subtitles') {
+        renderBody();
+        setStatus(message);
+      }
+    }
+
+    async function runMount(cand: RemoteSubtitleCandidate): Promise<void> {
+      const targetMeta = ctx.getMovieMeta(), ctl = ctx.getSubtitleController();
+      if (!targetMeta || !ctl) { setStatus('挂载字幕需在影片播放页进行'); return; }
+      const { signal, token } = beginAsyncOp();
+      remoteMountingUrl = cand.downloadUrl;
+      if (overlay && activeTab === 'subtitles') renderBody();
+      setStatus(`正在从 ${cand.source === 'subtitlecat' ? 'SubtitleCat' : 'AVSubtitles'} 下载字幕…`);
+      let message = '';
+      try {
+        const dl = await downloadRemoteSubtitle(cand, { signal });
+        if (signal.aborted || !overlay || token !== opToken || activeTab !== 'subtitles') return;
+        const stillMeta = ctx.getMovieMeta(), stillCtl = ctx.getSubtitleController();
+        if (!stillMeta || stillMeta.movieId !== targetMeta.movieId || !stillCtl || stillCtl !== ctl) {
+          message = '影片页面已切换，已取消本次挂载';
+        } else {
+          const count = stillCtl.loadContent(targetMeta.movieId, dl.fileName, dl.content, dl.lang);
+          message = `已挂载 ${dl.fileName}（${count} 条）并写入字幕缓存`;
+        }
+      } catch (err) {
+        if (signal.aborted || !overlay || token !== opToken || activeTab !== 'subtitles') return;
+        message = `字幕下载/挂载失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        if (token === opToken) remoteMountingUrl = '';
+      }
+      if (!signal.aborted && overlay && token === opToken && activeTab === 'subtitles') {
+        renderBody();
+        setStatus(message);
+      }
+    }
+
     const expSec = section(root, '本地导出与备份（不上传任何服务器）');
     const actions = el('div', 'mve-acts');
     actions.appendChild(btn('导出收藏 NFO 合集', () => {
@@ -504,6 +607,65 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
       setStatus('JSON 备份已导出（含 tombstone 标记，供后续 WebDAV 同步复用）');
     }), btn('导入 JSON 备份', () => importI.click()));
     bRow.appendChild(importI); expSec.appendChild(bRow);
+  }
+
+  function renderSync(root: HTMLElement): void {
+    const cfg = loadWebdavConfig();
+    const sec = section(root, '坚果云 WebDAV 双向同步（仅手动触发，无后台定时同步）');
+    sec.appendChild(el('div', 'mve-muted', '邮箱与应用专用密码仅存于本地独立 GM 键，绝不写入备份快照、导出文件或日志，也不会自动回填到页面输入框。请在坚果云安全设置中生成应用专用密码。'));
+    // Never prefill saved password back into page DOM input.value.
+    const endpointI = inp(cfg.endpointUrl), remoteI = inp(cfg.remotePath), userI = inp(cfg.username), passI = inp('', 'password');
+    passI.autocomplete = 'new-password'; userI.autocomplete = 'username';
+    endpointI.placeholder = DEFAULT_WEBDAV_ENDPOINT; remoteI.placeholder = '可选：自定义远程目录或文件名';
+    passI.placeholder = cfg.password ? '已保存（留空保持不变，输入可覆盖）' : '请输入坚果云应用专用密码';
+    modalAbort?.signal.addEventListener('abort', () => { passI.value = ''; }, { once: true });
+    const grid = el('div', 'mve-grid');
+    grid.append(lab('WebDAV 地址', endpointI), lab('远程路径（可选）', remoteI), lab('坚果云邮箱', userI), lab('应用专用密码', passI));
+    sec.appendChild(grid);
+
+    const info = el('div', 'mve-sub'); info.style.marginTop = '8px';
+    const updateInfo = (): void => {
+      const m = loadWebdavSyncMeta();
+      const st = m.lastStatus === 'success' ? '成功' : m.lastStatus === 'error' ? '失败' : m.lastStatus === 'never' ? '从未同步' : m.lastStatus;
+      info.textContent = `上次同步时间：${fmtTime(m.lastSyncAt)} · 状态：${st}${m.lastError ? ` · ${m.lastError}` : ''}`;
+    };
+    updateInfo(); sec.appendChild(info);
+
+    const acts = el('div', 'mve-acts'); acts.style.marginTop = '8px';
+    let busy = false;
+    const resolveDraft = (): Parameters<typeof saveWebdavConfig>[0] => {
+      const stored = loadWebdavConfig();
+      const nextPass = passI.value || stored.password;
+      passI.value = '';
+      passI.placeholder = nextPass ? '已保存（留空保持不变，输入可覆盖）' : '请输入坚果云应用专用密码';
+      return { endpointUrl: endpointI.value, remotePath: remoteI.value, username: userI.value, password: nextPass };
+    };
+    const setBusy = (b: boolean): void => { busy = b; saveBtn.disabled = testBtn.disabled = syncBtn.disabled = b; };
+    const saveBtn = btn('保存配置', () => {
+      if (busy) return;
+      saveWebdavConfig(resolveDraft()); setStatus('WebDAV 配置已保存到本地独立存储');
+    });
+    const testBtn = btn('测试连接', () => {
+      if (busy) return;
+      const { signal, token } = beginAsyncOp();
+      const config = resolveDraft();
+      setBusy(true); saveWebdavConfig(config); setStatus('正在测试坚果云 WebDAV 连接…');
+      void testWebdavConnection({ config, signal })
+        .then((r) => { if (!signal.aborted && overlay && token === opToken && activeTab === 'sync') { setStatus(r.message); updateInfo(); } })
+        .catch((err) => { if (!signal.aborted && overlay && token === opToken && activeTab === 'sync') setStatus(`连接测试异常：${err instanceof Error ? err.message : String(err)}`); })
+        .finally(() => { if (token === opToken) setBusy(false); });
+    });
+    const syncBtn = btn('立即双向同步', () => {
+      if (busy) return;
+      const { signal, token } = beginAsyncOp();
+      const config = resolveDraft();
+      setBusy(true); saveWebdavConfig(config); setStatus('正在双向同步（拉取远端合并 → 条件 PUT 上传）…');
+      void syncWithWebdav({ config, signal })
+        .then((r) => { if (!signal.aborted && overlay && token === opToken && activeTab === 'sync') { updateInfo(); setStatus(r.message); notifyChange(); } })
+        .catch((err) => { if (!signal.aborted && overlay && token === opToken && activeTab === 'sync') setStatus(`同步异常：${err instanceof Error ? err.message : String(err)}`); })
+        .finally(() => { if (token === opToken) setBusy(false); });
+    });
+    acts.append(saveBtn, testBtn, syncBtn); sec.appendChild(acts);
   }
 
   return {

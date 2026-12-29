@@ -43,9 +43,11 @@ test('meta.json and source obey exact match/grant and safe DOM rules', () => {
     'https://missav.media/*',
     'https://thisav.com/*',
   ]);
-  assert.deepEqual(meta.grant, ['GM_getValue', 'GM_setValue']);
+  assert.equal(meta.version, '0.3.0');
+  assert.deepEqual(meta.grant, ['GM_getValue', 'GM_setValue', 'GM_xmlhttpRequest']);
+  assert.deepEqual(meta.connect, ['dav.jianguoyun.com', 'www.subtitlecat.com', 'www.avsubtitles.com']);
+  for (const entry of [...meta.grant as string[], ...meta.connect as string[]]) assert.equal(entry.includes('*'), false);
   assert.equal(meta.runAt, 'document-idle');
-  assert.equal('connect' in meta, false);
   assert.equal('require' in meta, false);
 
   for (const file of ['index.ts', 'ui.ts', 'player.ts', 'site.ts', 'storage.ts']) {

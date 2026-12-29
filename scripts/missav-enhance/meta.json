@@ -1,8 +1,8 @@
 {
   "name": "MissAV 体验增强",
   "namespace": "my-userscripts",
-  "version": "0.2.0",
-  "description": "MissAV 桌面端增强：播放体验、本地片库、365 天观影看板、女优追番与离线字幕",
+  "version": "0.3.0",
+  "description": "MissAV 桌面端增强：播放体验、本地片库、追番字幕、坚果云同步与在线字幕",
   "match": [
     "https://missav.ws/*",
     "https://missav.com/*",
@@ -13,6 +13,15 @@
     "https://missav.media/*",
     "https://thisav.com/*"
   ],
-  "grant": ["GM_getValue", "GM_setValue"],
-  "runAt": "document-idle"
+  "grant": [
+    "GM_getValue",
+    "GM_setValue",
+    "GM_xmlhttpRequest"
+  ],
+  "runAt": "document-idle",
+  "connect": [
+    "dav.jianguoyun.com",
+    "www.subtitlecat.com",
+    "www.avsubtitles.com"
+  ]
 }

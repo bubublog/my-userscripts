@@ -29,10 +29,11 @@ function installMemoryGm(seed: Record<string, unknown> = {}): { store: Record<st
 
 test('A2 source files avoid unsafe HTML/network APIs and meta stays least-privilege', () => {
   const meta = JSON.parse(readFileSync(fileURLToPath(new URL('../../meta.json', import.meta.url)), 'utf8')) as Record<string, unknown>;
-  assert.equal(meta.version, '0.2.0');
+  assert.equal(meta.version, '0.3.0');
   assert.equal((meta.match as string[]).length, 8);
-  assert.deepEqual(meta.grant, ['GM_getValue', 'GM_setValue']);
-  assert.equal('connect' in meta, false);
+  assert.deepEqual(meta.grant, ['GM_getValue', 'GM_setValue', 'GM_xmlhttpRequest']);
+  assert.deepEqual(meta.connect, ['dav.jianguoyun.com', 'www.subtitlecat.com', 'www.avsubtitles.com']);
+  for (const entry of [...meta.grant as string[], ...meta.connect as string[]]) assert.equal(entry.includes('*'), false);
   for (const f of ['index.ts', 'ui.ts', 'player.ts', 'site.ts', 'storage.ts', 'library.ts', 'library-ui.ts', 'follow.ts', 'subtitle.ts']) {
     const src = readFileSync(fileURLToPath(new URL(`../${f}`, import.meta.url)), 'utf8');
     for (const banned of ['inner' + 'HTML', 'insertAdjacent' + 'HTML', 'unsafe' + 'Window', 'GM_' + 'xmlhttpRequest']) {
