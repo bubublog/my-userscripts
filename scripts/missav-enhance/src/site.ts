@@ -1,4 +1,4 @@
-import type { MovieMeta, ResumeEntry } from './types';
+import type { ActressRef, MovieMeta, ResumeEntry } from './types';
 
 export const MOVIE_SLUG_RE = /^[a-z0-9][a-z0-9_-]*-[a-z0-9_-]*\d[a-z0-9_-]*$/i;
 
@@ -106,22 +106,103 @@ function cleanTitle(text: string): string {
   return (text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
+function attrOf(el: unknown, name: string): string {
+  try { return el && typeof (el as Element).getAttribute === 'function' ? ((el as Element).getAttribute(name) ?? '') : ''; } catch { return ''; }
+}
+function queryAll(root: unknown, sel: string): unknown[] {
+  try { return root && typeof (root as ParentNode).querySelectorAll === 'function' ? Array.from((root as ParentNode).querySelectorAll(sel)) : []; } catch { return []; }
+}
+function queryOne(root: unknown, sel: string): unknown {
+  try { return root && typeof (root as ParentNode).querySelector === 'function' ? (root as ParentNode).querySelector(sel) : null; } catch { return null; }
+}
+function textOf(node: unknown): string { return (node as { textContent?: string } | null)?.textContent ?? ''; }
+function safeHttpPath(href: string): string | null {
+  if (!href || /^(?:javascript|data|vbscript):/i.test(href.trim())) return null;
+  try { const u = new URL(href, 'https://missav.local'); return u.protocol === 'http:' || u.protocol === 'https:' ? u.pathname : null; } catch { return null; }
+}
+export function extractActressSlugFromHref(href: string): string | null {
+  const path = safeHttpPath(href);
+  const m = path ? /(?:^|\/)actresses\/([^/?#]+)/i.exec(path) : null;
+  if (!m?.[1]) return null;
+  let slug = m[1].toLowerCase();
+  try { slug = decodeURIComponent(slug); } catch { /* keep */ }
+  return slug && slug !== 'actresses' && slug.length <= 100 && !/[\s\\/]/.test(slug) ? slug : null;
+}
+const GENERIC_ACTRESS = new Set(['actress', 'actresses', '女優', '女优', '演员', '演員', '更多', 'more']);
+const GENERIC_TAG = new Set(['genre', 'genres', 'tag', 'tags', '類型', '类型', 'ジャンル', '标签']);
+const MAKER_LABEL_RE = /^(?:maker|studio|片商|廠商|厂商|製作商|制作商|メーカー|メーカ)/i;
+const stripColon = (s: string): string => s.replace(/[:：]\s*$/u, '').trim();
+
+function extractMetadataExtras(doc: Document): { actresses: ActressRef[]; tags: string[]; maker: string } {
+  const actresses: ActressRef[] = [];
+  const aSeen = new Set<string>();
+  const addActress = (nameRaw: string, href: string): void => {
+    const slug = extractActressSlugFromHref(href);
+    const name = cleanTitle(nameRaw).slice(0, 60);
+    if (!slug || !name || GENERIC_ACTRESS.has(name.toLowerCase()) || aSeen.has(slug) || actresses.length >= 20) return;
+    aSeen.add(slug);
+    actresses.push({ name, slug });
+  };
+  const blocks = queryAll(doc, '.text-secondary');
+  for (const a of queryAll(doc, 'a[href*="/actresses/"]').slice(0, 120)) addActress(textOf(a), attrOf(a, 'href'));
+  for (const block of blocks) {
+    if (!/^(?:actress(?:es)?|女優|女优|演員|演员)/i.test(stripColon(textOf(queryOne(block, 'span'))))) continue;
+    for (const a of queryAll(block, 'a[href]').slice(0, 30)) addActress(textOf(a), attrOf(a, 'href'));
+  }
+  const tags: string[] = [];
+  const tSeen = new Set<string>();
+  for (const a of queryAll(doc, 'a[href*="/genres/"], a[href*="/tags/"]').slice(0, 80)) {
+    const tag = cleanTitle(textOf(a)).slice(0, 40);
+    const key = tag.toLowerCase();
+    if (!tag || GENERIC_TAG.has(key) || tSeen.has(key) || tags.length >= 40) continue;
+    tSeen.add(key);
+    tags.push(tag);
+  }
+  let maker = '';
+  for (const block of blocks) {
+    if (!MAKER_LABEL_RE.test(stripColon(textOf(queryOne(block, 'span'))))) continue;
+    maker = cleanTitle(textOf(queryOne(block, 'a[href]')) || textOf(queryOne(block, '.font-medium'))).slice(0, 100);
+    if (maker) break;
+  }
+  if (!maker) {
+    for (const a of queryAll(doc, 'a[href*="/makers/"]').slice(0, 20)) {
+      const text = cleanTitle(textOf(a)).slice(0, 100);
+      if (text && !MAKER_LABEL_RE.test(text)) { maker = text; break; }
+    }
+  }
+  return { actresses, tags, maker };
+}
+
 export function extractMovieMeta(doc: Document, pathname: string): MovieMeta | null {
   const info = parseMoviePath(pathname);
   if (!info.isMovie) return null;
-  const domCode = extractCodeFromDom(doc);
-  const rawId = domCode || info.slug;
+  const rawId = extractCodeFromDom(doc) || info.slug;
   const movieId = normalizeMovieId(rawId) || normalizeMovieId(info.slug);
   if (!movieId) return null;
-  const h1 = doc.querySelector('h1')?.textContent ?? '';
-  const title = cleanTitle(h1) || cleanTitle(doc.title || '');
-  return {
-    movieId,
-    rawId,
-    slug: info.slug,
-    resumeKey: info.resumeKey,
-    title,
-  };
+  const extras = extractMetadataExtras(doc);
+  return { movieId, rawId, slug: info.slug, resumeKey: info.resumeKey,
+    title: cleanTitle(textOf(queryOne(doc, 'h1'))) || cleanTitle(doc.title || ''), ...extras };
+}
+
+export interface MovieCardLink { anchor: HTMLAnchorElement; slug: string; movieId: string; title: string; path: string }
+
+export function extractMovieCardLinks(root: ParentNode, baseUrl = 'https://missav.local'): MovieCardLink[] {
+  const out: MovieCardLink[] = [];
+  for (const node of queryAll(root, 'a[href]').slice(0, 2000)) {
+    const href = attrOf(node, 'href');
+    const pathname = safeHttpPath(href);
+    if (!pathname || !isMoviePage(pathname)) continue;
+    try {
+      const resolved = new URL(href, baseUrl);
+      if (resolved.origin !== new URL(baseUrl, 'https://missav.local').origin) continue;
+      const slug = buildResumeKey(pathname);
+      const movieId = normalizeMovieId(slug);
+      if (!movieId) continue;
+      const title = cleanTitle(textOf(node) || attrOf(node, 'title') || attrOf(queryOne(node, 'img'), 'alt')) || slug;
+      out.push({ anchor: node as HTMLAnchorElement, slug, movieId, title, path: resolved.pathname });
+    } catch { /* skip malformed */ }
+  }
+  return out;
 }
 
 export const RESUME_MIN_TIME = 15;

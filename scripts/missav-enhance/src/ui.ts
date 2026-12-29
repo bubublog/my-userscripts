@@ -2,113 +2,7 @@ import type { Settings } from './types';
 // @ts-expect-error -- node --test executes TypeScript natively and requires explicit .ts extensions
 import { formatSpeed, type PlayerController } from './player.ts';
 
-export const CSS = `
-.mve-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  margin: 8px 0 6px;
-  padding: 6px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  background: rgba(24, 24, 27, 0.94);
-  color: #e4e4e7;
-  font: 500 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-.mve-toolbar .mve-btn {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  color: #e4e4e7;
-  padding: 4px 9px;
-  min-width: 42px;
-  font: inherit;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-.mve-toolbar .mve-btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.2); }
-.mve-toolbar .mve-btn.is-active { background: #e11d48; border-color: #e11d48; color: #fff; }
-.mve-toolbar .mve-spacer { flex: 1 1 auto; }
-.mve-osd {
-  position: fixed;
-  left: 50%;
-  top: 46%;
-  transform: translate(-50%, -50%);
-  z-index: 2147483000;
-  max-width: 88vw;
-  box-sizing: border-box;
-  padding: 9px 16px;
-  border-radius: 8px;
-  background: rgba(20, 20, 23, 0.92);
-  color: #fafafa;
-  font: 600 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-}
-.mve-osd.is-visible { opacity: 1; }
-.mve-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.62);
-  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-.mve-settings {
-  width: min(360px, calc(100vw - 32px));
-  box-sizing: border-box;
-  padding: 16px 18px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #18181b;
-  color: #f4f4f5;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
-}
-.mve-settings h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #fafafa; }
-.mve-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.mve-settings-row label { color: #d4d4d8; }
-.mve-settings select {
-  min-width: 104px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: #27272a;
-  color: #f4f4f5;
-  font: inherit;
-}
-.mve-check { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: #d4d4d8; cursor: pointer; }
-.mve-check input { accent-color: #e11d48; margin: 0; }
-.mve-settings-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-.mve-settings-actions button {
-  padding: 5px 14px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #27272a;
-  color: #f4f4f5;
-  font: inherit;
-  cursor: pointer;
-}
-.mve-settings-actions button[type="submit"] { background: #e11d48; border-color: #e11d48; color: #fff; }
-html.mve-theater-mode div.content-without-search > div > div.order-first {
-  flex: 1 1 100% !important;
-  max-width: 100% !important;
-  width: 100% !important;
-}
-html.mve-theater-mode div.content-without-search > div > div.order-first ~ *:has(.thumbnail) {
-  display: none !important;
-}
-`;
+export const CSS = `.mve-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;box-sizing:border-box;margin:8px 0 6px;padding:6px 8px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;background:rgba(24,24,27,0.94);color:#e4e4e7;font:500 12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}.mve-toolbar .mve-btn{appearance:none;border:1px solid rgba(255,255,255,0.1);border-radius:6px;background:rgba(255,255,255,0.05);color:#e4e4e7;padding:4px 9px;min-width:42px;font:inherit;cursor:pointer;transition:background 0.15s ease,border-color 0.15s ease}.mve-toolbar .mve-btn:hover{background:rgba(255,255,255,0.12);border-color:rgba(255,255,255,0.2)}.mve-toolbar .mve-btn.is-active{background:#e11d48;border-color:#e11d48;color:#fff}.mve-toolbar .mve-spacer{flex:1 1 auto}.mve-osd{position:fixed;left:50%;top:46%;transform:translate(-50%,-50%);z-index:2147483000;max-width:88vw;box-sizing:border-box;padding:9px 16px;border-radius:8px;background:rgba(20,20,23,0.92);color:#fafafa;font:600 15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;opacity:0;transition:opacity 0.2s ease;box-shadow:0 6px 24px rgba(0,0,0,0.35)}.mve-osd.is-visible{opacity:1}.mve-modal-backdrop{position:fixed;inset:0;z-index:2147483600;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.62);font:13px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}.mve-settings{width:min(360px,calc(100vw - 32px));box-sizing:border-box;padding:16px 18px;border-radius:10px;border:1px solid rgba(255,255,255,0.1);background:#18181b;color:#f4f4f5;box-shadow:0 18px 48px rgba(0,0,0,0.5)}.mve-settings h2{margin:0 0 12px;font-size:15px;font-weight:600;color:#fafafa}.mve-settings-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.mve-settings-row label{color:#d4d4d8}.mve-settings select{min-width:104px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:#27272a;color:#f4f4f5;font:inherit}.mve-check{display:flex;align-items:center;gap:8px;margin:8px 0;color:#d4d4d8;cursor:pointer}.mve-check input{accent-color:#e11d48;margin:0}.mve-settings-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.mve-settings-actions button{padding:5px 14px;border-radius:6px;border:1px solid rgba(255,255,255,0.14);background:#27272a;color:#f4f4f5;font:inherit;cursor:pointer}.mve-settings-actions button[type="submit"]{background:#e11d48;border-color:#e11d48;color:#fff}html.mve-theater-mode div.content-without-search>div>div.order-first{flex:1 1 100% !important;max-width:100% !important;width:100% !important}html.mve-theater-mode div.content-without-search>div>div.order-first ~ *:has(.thumbnail){display:none !important}`;
 
 const QUICK_SEEKS: ReadonlyArray<{ delta: number; label: string }> = [
   { delta: -30, label: '-30s' },
@@ -118,19 +12,28 @@ const QUICK_SEEKS: ReadonlyArray<{ delta: number; label: string }> = [
   { delta: 60, label: '+60s' },
 ];
 
+export type LibraryToolbarAction = 'favorite' | 'follow' | 'subtitle' | 'library';
+
+export interface EnhanceUiOptions {
+  onOpenLibrary?: (action: LibraryToolbarAction) => void;
+  getUnreadCount?: () => number;
+}
+
 export interface EnhanceUiHandle {
   ensureToolbar: () => void;
   setRate: (rate: number) => void;
   setTheaterActive: (active: boolean) => void;
+  setUnreadCount: (count: number) => void;
   dispose: () => void;
 }
 
-export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
+export function createEnhanceUi(controller: PlayerController, options: EnhanceUiOptions = {}): EnhanceUiHandle {
   const uiAbort = new AbortController();
   let toolbar: HTMLDivElement | null = null;
   let speedBtn: HTMLButtonElement | null = null;
   let theaterBtn: HTMLButtonElement | null = null;
   let settingsBtn: HTMLButtonElement | null = null;
+  let libraryBtn: HTMLButtonElement | null = null;
   let modalOverlay: HTMLDivElement | null = null;
   let modalAbort: AbortController | null = null;
   let disposed = false;
@@ -171,6 +74,13 @@ export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
     makeButton(bar, '重头播放', '从头开始播放当前视频', () => {
       controller.restart();
     });
+
+    if (options.onOpenLibrary) {
+      makeButton(bar, '收藏/评分', '收藏当前影片、评分与笔记', () => options.onOpenLibrary?.('favorite'));
+      makeButton(bar, '关注女优', '关注/取关本片女优与追番管理', () => options.onOpenLibrary?.('follow'));
+      makeButton(bar, '本地字幕', '导入或调整离线字幕', () => options.onOpenLibrary?.('subtitle'));
+      libraryBtn = makeButton(bar, libraryButtonLabel(options.getUnreadCount?.() ?? 0), '打开本地片库与观影看板', () => options.onOpenLibrary?.('library'));
+    }
 
     const spacer = document.createElement('span');
     spacer.className = 'mve-spacer';
@@ -213,6 +123,10 @@ export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
     theaterBtn.setAttribute('aria-pressed', String(active));
   }
 
+  function setUnreadCount(count: number): void {
+    if (libraryBtn) libraryBtn.textContent = libraryButtonLabel(count);
+  }
+
   function closeSettings(): void {
     if (!modalAbort) return;
     controller.setModalRoot(null);
@@ -250,6 +164,8 @@ export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
     const keepBg = appendCheckboxRow(form, '保持后台播放（防切标签/失焦暂停）', current.keepPlayingInBackground);
     const antiMisclick = appendCheckboxRow(form, '防播放器区域误触跳转', current.preventAccidentalClick);
     const autoResume = appendCheckboxRow(form, '自动断点续播', current.autoResume);
+    const followAuto = appendCheckboxRow(form, '低频后台自动刷新追番', current.followAutoRefresh);
+    const followCooldown = appendSelectRow(form, 'mve-set-follow-cd', '追番自动刷新冷却', [4, 8, 12, 24], current.followCooldownHours, ' 小时');
 
     const actions = document.createElement('div');
     actions.className = 'mve-settings-actions';
@@ -284,6 +200,8 @@ export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
         keepPlayingInBackground: keepBg.checked,
         preventAccidentalClick: antiMisclick.checked,
         autoResume: autoResume.checked,
+        followAutoRefresh: followAuto.checked,
+        followCooldownHours: Number(followCooldown.value),
       };
       controller.updateSettings(next);
       closeSettings();
@@ -300,6 +218,7 @@ export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
     ensureToolbar,
     setRate,
     setTheaterActive,
+    setUnreadCount,
     dispose(): void {
       if (disposed) return;
       closeSettings();
@@ -310,8 +229,13 @@ export function createEnhanceUi(controller: PlayerController): EnhanceUiHandle {
       speedBtn = null;
       theaterBtn = null;
       settingsBtn = null;
+      libraryBtn = null;
     },
   };
+}
+
+export function libraryButtonLabel(unread: number): string {
+  return unread > 0 ? `片库(${unread > 999 ? '999+' : unread})` : '片库';
 }
 
 function appendSelectRow(
@@ -320,6 +244,7 @@ function appendSelectRow(
   labelText: string,
   choices: readonly number[],
   current: number,
+  unit = ' 秒',
 ): HTMLSelectElement {
   const row = document.createElement('div');
   row.className = 'mve-settings-row';
@@ -331,7 +256,7 @@ function appendSelectRow(
   for (const value of choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b)) {
     const option = document.createElement('option');
     option.value = String(value);
-    option.textContent = `${value} 秒`;
+    option.textContent = `${value}${unit}`;
     select.appendChild(option);
   }
   select.value = String(current);

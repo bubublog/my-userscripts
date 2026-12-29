@@ -607,6 +607,9 @@ export class PlayerController {
         title: this.meta.title,
         addedSec: added,
         completed,
+        actresses: this.meta.actresses,
+        tags: this.meta.tags,
+        maker: this.meta.maker,
       }, now);
     }
 

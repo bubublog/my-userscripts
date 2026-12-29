@@ -6,7 +6,12 @@ export interface Settings {
   keepPlayingInBackground: boolean;
   preventAccidentalClick: boolean;
   autoResume: boolean;
+  followAutoRefresh: boolean;
+  /** Background follow refresh cooldown in hours (4/8/12/24). */
+  followCooldownHours: number;
 }
+
+export const FOLLOW_COOLDOWN_HOURS: readonly number[] = [4, 8, 12, 24];
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = {
   seekStep: 10,
@@ -14,6 +19,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   keepPlayingInBackground: true,
   preventAccidentalClick: true,
   autoResume: true,
+  followAutoRefresh: true,
+  followCooldownHours: 8,
 };
 
 export interface ResumeEntry {
@@ -25,6 +32,11 @@ export interface ResumeEntry {
   updatedAt: number;
 }
 
+export interface ActressRef {
+  name: string;
+  slug: string;
+}
+
 export interface HistoryEntry {
   movieId: string;
   slug: string;
@@ -33,6 +45,70 @@ export interface HistoryEntry {
   completed: boolean;
   firstWatchedAt: number;
   lastWatchedAt: number;
+  actresses?: ActressRef[];
+  tags?: string[];
+  maker?: string;
+}
+
+export interface CollectionEntry {
+  movieId: string;
+  slug: string;
+  title: string;
+  actresses: ActressRef[];
+  tags: string[];
+  maker: string;
+  favorited: boolean;
+  /** 0..5 */
+  rating: number;
+  customTags: string[];
+  note: string;
+  updatedAt: number;
+  /** Soft-delete tombstone for future sync anti-resurrection. */
+  deletedAt?: number;
+}
+
+export type PlaylistSort = 'updatedDesc' | 'watchedDesc' | 'ratingDesc' | 'titleAsc';
+
+export interface PlaylistRule {
+  id: string;
+  name: string;
+  keyword: string;
+  onlyFavorited: boolean;
+  onlyWatched: boolean;
+  minRating: number;
+  tags: string[];
+  actress: string;
+  sort: PlaylistSort;
+  updatedAt: number;
+}
+
+export interface FollowEntry {
+  slug: string;
+  name: string;
+  path: string;
+  knownIds: string[];
+  unreadIds: string[];
+  lastCheckedAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export interface FollowLock {
+  owner: string;
+  expiresAt: number;
+}
+
+export type SubtitleFormat = 'vtt' | 'srt' | 'ass' | 'ssa';
+
+export interface SubtitleCacheEntry {
+  movieId: string;
+  fileName: string;
+  language: string;
+  format: SubtitleFormat;
+  content: string;
+  offsetSec: number;
+  updatedAt: number;
+  lastUsedAt: number;
 }
 
 export type DailyBucket = Record<string, number>;
@@ -47,4 +123,7 @@ export interface MovieMeta {
   /** Resume map primary key (slug without language prefix). */
   resumeKey: string;
   title: string;
+  actresses: ActressRef[];
+  tags: string[];
+  maker: string;
 }
