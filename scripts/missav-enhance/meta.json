@@ -1,0 +1,18 @@
+{
+  "name": "MissAV 体验增强",
+  "namespace": "my-userscripts",
+  "version": "0.1.0",
+  "description": "MissAV 桌面端播放体验增强：快捷快进/倍速/影院模式、键盘快捷键、断点续播、防切标签暂停与防误触跳转",
+  "match": [
+    "https://missav.ws/*",
+    "https://missav.com/*",
+    "https://missav.live/*",
+    "https://missav.ai/*",
+    "https://missav123.com/*",
+    "https://missav.fans/*",
+    "https://missav.media/*",
+    "https://thisav.com/*"
+  ],
+  "grant": ["GM_getValue", "GM_setValue"],
+  "runAt": "document-idle"
+}
