@@ -1,0 +1,29 @@
+{
+  "name": "番号快捷搜索 (AV Quick Search)",
+  "namespace": "my-userscripts",
+  "version": "0.1.0",
+  "description": "番号识别高亮、悬浮封面与演员详情卡片，支持 JavBus / JavDB / FC2Hub 等一键搜索",
+  "match": [
+    "https://www.javbus.com/*",
+    "https://javbus.com/*",
+    "https://www.javsee.cfd/*",
+    "https://www.busfan.cfd/*",
+    "https://www.buscdn.cfd/*",
+    "https://www.busdmm.cfd/*",
+    "https://javdb.com/*",
+    "https://www.javlibrary.com/*",
+    "https://missav.com/*",
+    "https://missav.ws/*",
+    "https://missav.ai/*",
+    "https://jable.tv/*",
+    "https://supjav.com/*",
+    "https://123av.com/*",
+    "https://netflav.com/*",
+    "https://javmenu.com/*",
+    "https://www.dmm.co.jp/*",
+    "https://www.mgstage.com/*"
+  ],
+  "grant": ["GM_xmlhttpRequest", "GM_getValue", "GM_setValue"],
+  "connect": ["javbus.com", "www.javbus.com", "javdb.com", "fc2hub.com"],
+  "runAt": "document-idle"
+}
