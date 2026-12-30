@@ -1,0 +1,64 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify commit is latest main HEAD
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin main
+          REMOTE_SHA="$(git rev-parse FETCH_HEAD)"
+          CURRENT_SHA="$(git rev-parse HEAD)"
+          if [ "$REMOTE_SHA" != "$CURRENT_SHA" ]; then
+            echo "::error::Current commit $CURRENT_SHA is not the latest main HEAD ($REMOTE_SHA); aborting stale deploy."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build release artifacts
+        run: npm run build -- --site --base-url https://bubublog.github.io/my-userscripts/ --build-number "${GITHUB_RUN_NUMBER}"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions: { pages: write, id-token: write }
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
