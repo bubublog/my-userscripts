@@ -1,13 +1,12 @@
 import { build, context } from 'esbuild';
 import { createServer } from 'node:http';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, watch as fsWatch } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPTS_DIR = path.join(ROOT, 'scripts');
 const DIST_DIR = path.join(ROOT, 'dist');
-const isWatch = process.argv.includes('--watch');
 const WATCH_HOST = '127.0.0.1';
 const WATCH_PORT = 18423;
 
@@ -31,14 +30,25 @@ const META_KEYS = [
   ['supportURL', 'supportURL'],
 ];
 
-function metaToHeader(meta) {
+export function normalizeGrant(grant) {
+  const values = (Array.isArray(grant) ? grant : [grant]).filter(
+    (item) => item !== undefined && item !== null && item !== '',
+  );
+  if (values.length === 0) return 'none';
+  if (values.includes('none') && values.some((item) => item !== 'none')) {
+    throw new Error(`Invalid @grant: "none" cannot be combined with other grants (${values.join(', ')})`);
+  }
+  return Array.isArray(grant) ? [...new Set(values)] : values[0];
+}
+
+export function metaToHeader(meta) {
+  const data = { ...meta, grant: normalizeGrant(meta?.grant) };
   const lines = ['// ==UserScript=='];
   const entries = new Map(META_KEYS);
   const keys = [
-    ...META_KEYS.map(([key]) => key).filter((key) => key in meta),
-    ...Object.keys(meta).filter((key) => !entries.has(key)),
+    ...META_KEYS.map(([key]) => key).filter((key) => key in data),
+    ...Object.keys(data).filter((key) => !entries.has(key)),
   ];
-  const data = { grant: ['none'], ...meta };
   for (const key of keys) {
     const tag = entries.get(key) ?? key;
     const value = data[key];
@@ -51,13 +61,13 @@ function metaToHeader(meta) {
   return lines.join('\n');
 }
 
-async function findScripts() {
-  await fs.mkdir(SCRIPTS_DIR, { recursive: true });
-  const entries = await fs.readdir(SCRIPTS_DIR, { withFileTypes: true });
+export async function findScripts(scriptsDir = SCRIPTS_DIR, { tolerateInvalidMeta = false } = {}) {
+  await fs.mkdir(scriptsDir, { recursive: true });
+  const entries = await fs.readdir(scriptsDir, { withFileTypes: true });
   const result = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const dir = path.join(SCRIPTS_DIR, entry.name);
+    const dir = path.join(scriptsDir, entry.name);
     const metaPath = path.join(dir, 'meta.json');
     const entryPath = path.join(dir, 'src', 'index.ts');
     const hasMeta = existsSync(metaPath);
@@ -67,41 +77,54 @@ async function findScripts() {
       console.warn(`[skip] scripts/${entry.name}: requires both meta.json and src/index.ts`);
       continue;
     }
-    const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+    let meta;
+    try {
+      meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+    } catch (err) {
+      if (!tolerateInvalidMeta) throw err;
+      console.warn(`[skip] scripts/${entry.name}: invalid meta.json (${err.message})`);
+      continue;
+    }
     result.push({ id: entry.name, dir, metaPath, entryPath, meta });
   }
   return result.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function esbuildOptions(script) {
+function esbuildOptions(script, distDir = DIST_DIR, banner = metaToHeader(script.meta)) {
   return {
     entryPoints: [script.entryPath],
-    outfile: path.join(DIST_DIR, `${script.id}.user.js`),
+    outfile: path.join(distDir, `${script.id}.user.js`),
     bundle: true,
     format: 'iife',
     platform: 'browser',
     target: 'es2022',
     charset: 'utf8',
     legalComments: 'none',
-    banner: { js: metaToHeader(script.meta) },
+    banner: { js: banner },
     logLevel: 'info',
   };
 }
 
-async function buildOnce() {
-  await fs.mkdir(DIST_DIR, { recursive: true });
-  const scripts = await findScripts();
+export async function buildOnce({ scriptsDir = SCRIPTS_DIR, distDir = DIST_DIR } = {}) {
+  await fs.mkdir(distDir, { recursive: true });
+  const scripts = await findScripts(scriptsDir);
   if (scripts.length === 0) {
     console.log('[build] No scripts found under scripts/ yet. Nothing to build.');
-    return;
   }
   for (const script of scripts) {
-    await build(esbuildOptions(script));
+    await build(esbuildOptions(script, distDir));
     console.log(`[build] dist/${script.id}.user.js`);
+  }
+  // Remove stale outputs from scripts that no longer exist.
+  const keep = new Set(scripts.map((s) => `${s.id}.user.js`));
+  for (const file of await fs.readdir(distDir)) {
+    if (file.endsWith('.user.js') && !keep.has(file)) {
+      await fs.rm(path.join(distDir, file), { force: true });
+    }
   }
 }
 
-function startStaticServer() {
+function startStaticServer({ distDir = DIST_DIR, host = WATCH_HOST, port = WATCH_PORT } = {}) {
   const server = createServer(async (req, res) => {
     try {
       const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
@@ -111,8 +134,8 @@ function startStaticServer() {
         res.end('Not Found');
         return;
       }
-      const filePath = path.join(DIST_DIR, `${match[1]}.user.js`);
-      if (!filePath.startsWith(DIST_DIR + path.sep) || !existsSync(filePath)) {
+      const filePath = path.join(distDir, `${match[1]}.user.js`);
+      if (!filePath.startsWith(distDir + path.sep) || !existsSync(filePath)) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
         return;
@@ -133,63 +156,156 @@ function startStaticServer() {
     console.error(`[dev] Static server error: ${err.message}`);
     process.exitCode = 1;
   });
-  server.listen(WATCH_PORT, WATCH_HOST, () => {
-    console.log(`[dev] Local userscript server: http://${WATCH_HOST}:${WATCH_PORT}/<name>.user.js`);
+  server.listen(port, host, () => {
+    console.log(`[dev] Local userscript server: http://${host}:${port}/<name>.user.js`);
   });
+  return server;
 }
 
-async function watchAll() {
-  await fs.mkdir(DIST_DIR, { recursive: true });
+export async function watchAll({
+  scriptsDir = SCRIPTS_DIR,
+  distDir = DIST_DIR,
+  serve = true,
+  host = WATCH_HOST,
+  port = WATCH_PORT,
+  debounceMs = 100,
+  handleSignals = false,
+} = {}) {
+  await fs.mkdir(distDir, { recursive: true });
+  /** @type {Map<string, { ctx: import('esbuild').BuildContext, banner: string }>} */
   const contexts = new Map();
+  let closed = false;
 
   async function syncContexts() {
-    const scripts = await findScripts();
+    const scripts = await findScripts(scriptsDir, { tolerateInvalidMeta: true });
     const nextIds = new Set(scripts.map((s) => s.id));
-    for (const [id, ctx] of contexts) {
-      if (!nextIds.has(id)) {
-        await ctx.dispose();
+    for (const [id, entry] of contexts) {
+      const scriptDir = path.join(scriptsDir, id);
+      const stillPresent =
+        existsSync(path.join(scriptDir, 'meta.json')) && existsSync(path.join(scriptDir, 'src', 'index.ts'));
+      if (!nextIds.has(id) && !stillPresent) {
         contexts.delete(id);
+        await entry.ctx.dispose();
+        await fs.rm(path.join(distDir, `${id}.user.js`), { force: true });
+        console.log(`[dev] Removed scripts/${id}`);
       }
     }
     for (const script of scripts) {
-      if (!contexts.has(script.id)) {
-        const ctx = await context(esbuildOptions(script));
-        await ctx.rebuild();
-        await ctx.watch();
-        contexts.set(script.id, ctx);
+      if (closed) break;
+      let banner;
+      try {
+        banner = metaToHeader(script.meta);
+      } catch (err) {
+        console.error(`[dev] Invalid metadata for scripts/${script.id}: ${err.message}`);
+        continue;
+      }
+      const existing = contexts.get(script.id);
+      if (existing && existing.banner === banner) continue;
+      if (existing) {
+        contexts.delete(script.id);
+        await existing.ctx.dispose();
+      }
+      let nextCtx = null;
+      try {
+        nextCtx = await context(esbuildOptions(script, distDir, banner));
+        await nextCtx.rebuild();
+        await nextCtx.watch();
+        contexts.set(script.id, { ctx: nextCtx, banner });
         console.log(`[dev] Watching scripts/${script.id} -> dist/${script.id}.user.js`);
+      } catch (err) {
+        if (nextCtx) await nextCtx.dispose().catch(() => {});
+        console.error(`[dev] Failed to rebuild scripts/${script.id}: ${err.message}`);
       }
     }
-    if (scripts.length === 0) {
+    if (scripts.length === 0 && contexts.size === 0) {
       console.log('[dev] No scripts under scripts/ yet. Watching for new scripts...');
     }
   }
 
-  await syncContexts();
-  startStaticServer();
-
-  // Re-scan on directory/meta changes so newly added scripts and meta.json edits are picked up.
   let timer = null;
-  const scheduleSync = () => {
+  let running = null;
+  let dirty = false;
+  let waiters = [];
+
+  function drain() {
+    if (running) return running;
+    running = (async () => {
+      try {
+        while (dirty && !closed) {
+          dirty = false;
+          await syncContexts();
+        }
+      } catch (err) {
+        console.error('[dev] Sync failed:', err);
+      } finally {
+        running = null;
+        if (!dirty || closed) {
+          const done = waiters;
+          waiters = [];
+          for (const resolve of done) resolve();
+        }
+      }
+    })();
+    return running;
+  }
+
+  function requestSync({ immediate = false } = {}) {
+    if (closed) return Promise.resolve();
+    dirty = true;
+    const done = new Promise((resolve) => waiters.push(resolve));
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      syncContexts().catch((err) => console.error('[dev] Sync failed:', err));
-    }, 200);
-  };
-  const scriptsWatcher = (await import('node:fs')).watch(SCRIPTS_DIR, { recursive: true }, scheduleSync);
+    if (immediate) {
+      timer = null;
+      void drain();
+    } else {
+      timer = setTimeout(() => {
+        timer = null;
+        void drain();
+      }, debounceMs);
+    }
+    return done;
+  }
+
+  await syncContexts();
+  const server = serve ? startStaticServer({ distDir, host, port }) : null;
+
+  const scriptsWatcher = fsWatch(scriptsDir, { recursive: true }, () => {
+    void requestSync();
+  });
   scriptsWatcher.on('error', (err) => console.error('[dev] Directory watch error:', err));
 
-  const shutdown = async () => {
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    dirty = false;
+    clearTimeout(timer);
     scriptsWatcher.close();
-    for (const ctx of contexts.values()) await ctx.dispose();
-    process.exit(0);
+    if (server) server.close();
+    const pending = running;
+    if (pending) await pending.catch(() => {});
+    const done = waiters;
+    waiters = [];
+    for (const resolve of done) resolve();
+    for (const { ctx } of contexts.values()) await ctx.dispose();
+    contexts.clear();
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+
+  if (handleSignals) {
+    const shutdown = () => {
+      close().then(() => process.exit(0));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  }
+
+  return { close, sync: () => requestSync({ immediate: true }), syncContexts };
 }
 
-if (isWatch) {
-  await watchAll();
-} else {
-  await buildOnce();
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  if (process.argv.includes('--watch')) {
+    await watchAll({ handleSignals: true });
+  } else {
+    await buildOnce();
+  }
 }

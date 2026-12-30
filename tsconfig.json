@@ -11,5 +11,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["packages/*/src", "scripts/*/src", "tools/*.mjs"]
+  "include": ["packages/*/src", "scripts/*/src"]
 }

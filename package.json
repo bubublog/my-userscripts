@@ -11,9 +11,9 @@
     "build": "node tools/build.mjs",
     "dev": "node tools/build.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "build:newtab": "node extensions/minimal-newtab/build.mjs",
-    "typecheck:newtab": "tsc -p extensions/minimal-newtab",
-    "test:newtab": "node --test \"extensions/minimal-newtab/spec/*.case.ts\""
+    "test:tools": "node --check tools/build.mjs && node --test tools/build.test.mjs",
+    "test:scripts": "node --test \"packages/shared/src/*.test.ts\" \"scripts/*/src/*.test.ts\" \"scripts/*/src/__tests__/*.test.ts\"",
+    "test": "npm run test:tools && npm run test:scripts"
   },
   "engines": {
     "node": ">=26"

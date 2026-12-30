@@ -18,3 +18,18 @@ export function createStyle(css: string): HTMLStyleElement {
   (document.head ?? document.documentElement).appendChild(style);
   return style;
 }
+
+/**
+ * Parse a URL and return its href only when it uses http: or https:.
+ * Rejects empty strings and ASCII control characters; resolves relative URLs against `base` when given.
+ */
+export function toSafeHttpUrl(raw: string, base?: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  try {
+    const url = base === undefined ? new URL(trimmed) : new URL(trimmed, base);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
