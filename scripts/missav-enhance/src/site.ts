@@ -186,21 +186,26 @@ export function extractMovieMeta(doc: Document, pathname: string): MovieMeta | n
 
 export interface MovieCardLink { anchor: HTMLAnchorElement; slug: string; movieId: string; title: string; path: string }
 
+export function extractMovieCardLinkFromAnchor(node: Element, baseUrl = 'https://missav.local'): MovieCardLink | null {
+  const href = attrOf(node, 'href');
+  const pathname = safeHttpPath(href);
+  if (!pathname || !isMoviePage(pathname)) return null;
+  try {
+    const resolved = new URL(href, baseUrl);
+    if (resolved.origin !== new URL(baseUrl, 'https://missav.local').origin) return null;
+    const slug = buildResumeKey(pathname);
+    const movieId = normalizeMovieId(slug);
+    if (!movieId) return null;
+    const title = cleanTitle(textOf(node) || attrOf(node, 'title') || attrOf(queryOne(node, 'img'), 'alt')) || slug;
+    return { anchor: node as HTMLAnchorElement, slug, movieId, title, path: resolved.pathname };
+  } catch { return null; }
+}
+
 export function extractMovieCardLinks(root: ParentNode, baseUrl = 'https://missav.local'): MovieCardLink[] {
   const out: MovieCardLink[] = [];
   for (const node of queryAll(root, 'a[href]').slice(0, 2000)) {
-    const href = attrOf(node, 'href');
-    const pathname = safeHttpPath(href);
-    if (!pathname || !isMoviePage(pathname)) continue;
-    try {
-      const resolved = new URL(href, baseUrl);
-      if (resolved.origin !== new URL(baseUrl, 'https://missav.local').origin) continue;
-      const slug = buildResumeKey(pathname);
-      const movieId = normalizeMovieId(slug);
-      if (!movieId) continue;
-      const title = cleanTitle(textOf(node) || attrOf(node, 'title') || attrOf(queryOne(node, 'img'), 'alt')) || slug;
-      out.push({ anchor: node as HTMLAnchorElement, slug, movieId, title, path: resolved.pathname });
-    } catch { /* skip malformed */ }
+    const link = extractMovieCardLinkFromAnchor(node as Element, baseUrl);
+    if (link) out.push(link);
   }
   return out;
 }

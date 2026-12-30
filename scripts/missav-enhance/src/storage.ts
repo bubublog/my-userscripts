@@ -385,7 +385,7 @@ export function saveFollowEntry(entry: FollowEntry): void {
   saveFollowsMap(map);
 }
 export function countUnreadFollows(): number {
-  return Object.values(loadFollowsMap(false)).reduce((sum, f) => sum + f.unreadIds.length, 0);
+  return getFollowsSnapshot().unreadCount;
 }
 
 export function isFollowLockActive(lock: unknown, now: number, requesterOwner?: string): boolean {
@@ -499,6 +499,45 @@ export function gmGet<T>(key: string, fallback: T): T {
   } catch { /* storage read best-effort */ }
   return fallback;
 }
+
+// Read-only badge/launcher snapshots of the 3 GM tables; callers must not mutate returned maps.
+interface FollowsSnapshot { unreadIds: Set<string>; unreadCount: number }
+let historySnapshot: Record<string, HistoryEntry> | null = null;
+let collectionsSnapshot: Record<string, CollectionEntry> | null = null;
+let followsSnapshot: FollowsSnapshot | null = null;
+
+function getFollowsSnapshot(): FollowsSnapshot {
+  if (!followsSnapshot) {
+    const unreadIds = new Set<string>();
+    let unreadCount = 0;
+    for (const f of Object.values(loadFollowsMap(false))) {
+      unreadCount += f.unreadIds.length;
+      for (const id of f.unreadIds) unreadIds.add(id);
+    }
+    followsSnapshot = { unreadIds, unreadCount };
+  }
+  return followsSnapshot;
+}
+
+export function getLibraryBadgeSnapshot(): {
+  history: Record<string, HistoryEntry>;
+  collections: Record<string, CollectionEntry>;
+  unreadIds: ReadonlySet<string>;
+} {
+  if (!historySnapshot) historySnapshot = loadHistoryMap();
+  if (!collectionsSnapshot) collectionsSnapshot = loadCollectionsMap(false);
+  return { history: historySnapshot, collections: collectionsSnapshot, unreadIds: getFollowsSnapshot().unreadIds };
+}
+
+export function invalidateLibrarySnapshots(): void {
+  historySnapshot = null;
+  collectionsSnapshot = null;
+  followsSnapshot = null;
+}
+
 export function gmSet(key: string, value: unknown): void {
+  if (key === STORAGE_KEYS.history) historySnapshot = null;
+  else if (key === STORAGE_KEYS.collections) collectionsSnapshot = null;
+  else if (key === STORAGE_KEYS.follows) followsSnapshot = null;
   try { if (typeof GM_setValue === 'function') GM_setValue(key, value); } catch { /* storage write best-effort */ }
 }

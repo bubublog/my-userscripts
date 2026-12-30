@@ -2,7 +2,7 @@ import { createStyle, onReady } from '@my-userscripts/shared';
 // @ts-expect-error -- bundled by esbuild; .ts extension keeps Node TS resolution consistent
 import { extractMovieMeta, isMoviePage, watchMainVideo } from './site.ts';
 // @ts-expect-error -- bundled by esbuild
-import { countUnreadFollows, loadSettings } from './storage.ts';
+import { countUnreadFollows, invalidateLibrarySnapshots, loadSettings } from './storage.ts';
 // @ts-expect-error -- bundled by esbuild
 import { PlayerController } from './player.ts';
 // @ts-expect-error -- bundled by esbuild
@@ -108,7 +108,7 @@ function bootstrap(): void {
     getMovieMeta: () => activeSession?.meta ?? null,
     getSubtitleController: () => activeSession?.subtitle ?? null,
     setModalRoot: (root) => activeSession?.player.setModalRoot(root),
-    onStateChange: () => { refreshUnreadUi(); cardBadges?.refresh(); },
+    onStateChange: () => { if (disposed) return; cardBadges?.refresh(); refreshUnreadUi(); },
   });
 
   const teardownPageEnhancements = (): void => {
@@ -136,14 +136,25 @@ function bootstrap(): void {
     if (disposed) return;
     disposed = true;
     if (autoFollowTimer !== null) { window.clearTimeout(autoFollowTimer); autoFollowTimer = null; }
-    teardownPageEnhancements();
     libraryUi.dispose();
+    teardownPageEnhancements();
     styleEl.remove();
     followAbort.abort();
     lifecycleAbort.abort();
     routeWatcher?.dispose();
     routeWatcher = null;
     delete scope[GLOBAL_FLAG];
+  };
+
+  const onPageRestoreOrVisible = (): void => {
+    if (disposed) return;
+    if (cardBadges) {
+      // mountMovieCardBadges invalidates and reloads snapshots synchronously; reuse them on microtask.
+      queueMicrotask(() => { if (!disposed) refreshUnreadUi(); });
+    } else {
+      invalidateLibrarySnapshots();
+      refreshUnreadUi();
+    }
   };
 
   routeWatcher = createSpaRouteWatcher({
@@ -157,7 +168,8 @@ function bootstrap(): void {
   });
 
   window.addEventListener('pagehide', (e: PageTransitionEvent) => { if (!e.persisted) teardownAll(); }, { signal: lifecycleAbort.signal });
-  window.addEventListener('beforeunload', () => teardownAll(), { signal: lifecycleAbort.signal });
+  window.addEventListener('pageshow', onPageRestoreOrVisible, { signal: lifecycleAbort.signal });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) onPageRestoreOrVisible(); }, { signal: lifecycleAbort.signal });
 
   syncRoute(window.location.pathname);
   refreshUnreadUi();

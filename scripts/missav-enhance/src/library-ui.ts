@@ -2,9 +2,9 @@ import type { MovieMeta, PlaylistRule } from './types';
 // @ts-expect-error -- bundled by esbuild; .ts extension keeps Node TS resolution consistent
 import { FOLLOW_COOLDOWN_HOURS } from './types.ts';
 // @ts-expect-error -- bundled by esbuild
-import { extractMovieCardLinks, isMoviePage } from './site.ts';
+import { extractMovieCardLinkFromAnchor, extractMovieCardLinks, isMoviePage, type MovieCardLink } from './site.ts';
 // @ts-expect-error -- bundled by esbuild
-import { STORAGE_WARN_BYTES, clampRating, countUnreadFollows, estimateStorageBytes, getCollectionEntry, getFollowBackoffUntil, loadCollectionsMap, loadFollowsMap, loadHistoryEntry, loadHistoryMap, loadPlaylists, loadRecentDailyBuckets, loadSettings, loadSubtitleCache, saveCollectionEntry, savePlaylists, saveSettings, softDeleteCollection } from './storage.ts';
+import { STORAGE_WARN_BYTES, clampRating, countUnreadFollows, estimateStorageBytes, getCollectionEntry, getFollowBackoffUntil, getLibraryBadgeSnapshot, invalidateLibrarySnapshots, loadCollectionsMap, loadFollowsMap, loadHistoryEntry, loadHistoryMap, loadPlaylists, loadRecentDailyBuckets, loadSettings, loadSubtitleCache, saveCollectionEntry, savePlaylists, saveSettings, softDeleteCollection } from './storage.ts';
 // @ts-expect-error -- bundled by esbuild
 import { aggregateLibraryStats, buildHeatmapData, buildNfoXml, buildYtDlpCommand, createBackupSnapshot, filterPlaylistItems, importBackupSnapshot, loadLibraryItems, mergeDailyBuckets, parseBackupSnapshot, patchCollectionEntry, serializeBackupSnapshot } from './library.ts';
 // @ts-expect-error -- bundled by esbuild
@@ -79,59 +79,163 @@ function guessLang(name: string): string {
 }
 
 export function mountMovieCardBadges(options: { signal?: AbortSignal } = {}): (() => void) & { refresh: () => void } {
-  let badges: MountedBadge[] = [];
-  const mapped = new WeakMap<Element, HTMLSpanElement>();
-  let queued = false, disposed = false;
-  const refresh = (): void => {
-    if (disposed) return;
-    const history = loadHistoryMap(), collections = loadCollectionsMap(false), follows = loadFollowsMap(false);
-    const unreadSet = new Set<string>();
-    for (const f of Object.values(follows)) for (const id of f.unreadIds) unreadSet.add(id);
-    const infoFor = (movieId: string): { text: string; isNew: boolean } => {
-      const labels: string[] = [];
-      if (collections[movieId]?.favorited) labels.push('已藏'); else if (history[movieId]) labels.push('已看');
-      const isNew = unreadSet.has(movieId);
-      if (isNew) labels.push('新作');
-      return { text: labels.slice(0, 2).join('·'), isNew };
-    };
-    badges = badges.filter((b) => {
-      if (!b.target.isConnected) return false;
-      const info = infoFor(b.movieId);
-      if (!info.text) { b.badge.remove(); mapped.delete(b.target); return false; }
-      if (b.badge.textContent !== info.text) b.badge.textContent = info.text;
-      if (b.badge.classList.contains('is-unread') !== info.isNew) b.badge.classList.toggle('is-unread', info.isNew);
-      return true;
-    });
-    const seen = new Set(badges.map((b) => b.slug));
-    for (const link of extractMovieCardLinks(document, window.location.href)) {
-      if (seen.has(link.slug) || link.anchor.closest('.mve-lib-panel')) continue;
-      const target = link.anchor.closest('.thumbnail') ?? link.anchor;
-      if (mapped.get(target)) continue;
-      const info = infoFor(link.movieId);
-      if (!info.text) continue;
-      if (target instanceof HTMLElement && window.getComputedStyle(target).position === 'static') target.style.position = 'relative';
-      const badge = el('span', `mve-card-badge${info.isNew ? ' is-unread' : ''}`, info.text);
-      target.appendChild(badge);
-      mapped.set(target, badge);
-      badges.push({ target, badge, slug: link.slug, movieId: link.movieId });
-      seen.add(link.slug);
-    }
+  const badges = new Map<Element, MountedBadge>();
+  const pendingAdded = new Set<Element>();
+  const dirtyTargets = new Set<Element>();
+  let needsRemovalSweep = false;
+  let frameId: number | null = null;
+  let disposed = false;
+  const localAbort = new AbortController();
+  const view = window;
+  type BadgeSnapshot = ReturnType<typeof getLibraryBadgeSnapshot>;
+
+  const baseUrl = (): string => view.location.href;
+  const linksIn = (node: Element): MovieCardLink[] => {
+    const self = extractMovieCardLinkFromAnchor(node, baseUrl());
+    const inner = extractMovieCardLinks(node, baseUrl());
+    return self ? [self, ...inner] : inner;
   };
-  const observer = new MutationObserver(() => {
-    if (disposed || queued) return;
-    queued = true;
-    queueMicrotask(() => { queued = false; refresh(); });
+  const removeBadgeAt = (target: Element): void => {
+    const existing = badges.get(target);
+    if (!existing) return;
+    existing.badge.remove();
+    badges.delete(target);
+  };
+  const applyTarget = (target: Element, snapshot: BadgeSnapshot): void => {
+    if (!target.isConnected || target.closest('.mve-lib-panel')) { removeBadgeAt(target); return; }
+    let link: MovieCardLink | null = null;
+    for (const candidate of linksIn(target)) {
+      if (!candidate.anchor.closest('.mve-lib-panel')) { link = candidate; break; }
+    }
+    if (!link) { removeBadgeAt(target); return; }
+    const labels: string[] = [];
+    if (snapshot.collections[link.movieId]?.favorited) labels.push('已藏');
+    else if (snapshot.history[link.movieId]) labels.push('已看');
+    const isNew = snapshot.unreadIds.has(link.movieId);
+    if (isNew) labels.push('新作');
+    const text = labels.slice(0, 2).join('·');
+    const existing = badges.get(target);
+    if (!text) { removeBadgeAt(target); return; }
+    if (existing) {
+      existing.slug = link.slug;
+      existing.movieId = link.movieId;
+      if (existing.badge.textContent !== text) existing.badge.textContent = text;
+      if (existing.badge.classList.contains('is-unread') !== isNew) existing.badge.classList.toggle('is-unread', isNew);
+      return;
+    }
+    if (target instanceof HTMLElement && view.getComputedStyle(target).position === 'static') target.style.position = 'relative';
+    const badge = el('span', `mve-card-badge${isNew ? ' is-unread' : ''}`, text);
+    target.appendChild(badge);
+    badges.set(target, { target, badge, slug: link.slug, movieId: link.movieId });
+  };
+
+  const flushIncremental = (): void => {
+    if (disposed) return;
+    const addedRoots = Array.from(pendingAdded);
+    const targets = new Set<Element>(dirtyTargets);
+    pendingAdded.clear();
+    dirtyTargets.clear();
+    const sweepRemovals = needsRemovalSweep;
+    needsRemovalSweep = false;
+    if (!addedRoots.length && !targets.size && !sweepRemovals) return;
+
+    for (const root of addedRoots) {
+      if (!root.isConnected || root.closest('.mve-lib-panel')) continue;
+      for (const link of linksIn(root)) {
+        if (link.anchor.closest('.mve-lib-panel')) continue;
+        targets.add(link.anchor.closest('.thumbnail') ?? link.anchor);
+      }
+    }
+    if (sweepRemovals) {
+      for (const target of Array.from(badges.keys())) if (!target.isConnected) removeBadgeAt(target);
+    }
+    if (!targets.size) return;
+    const snapshot = getLibraryBadgeSnapshot();
+    for (const target of targets) applyTarget(target, snapshot);
+  };
+
+  const scheduleFrame = (): void => {
+    if (disposed || frameId !== null) return;
+    frameId = typeof view.requestAnimationFrame === 'function'
+      ? view.requestAnimationFrame(() => { frameId = null; flushIncremental(); })
+      : view.setTimeout(() => { frameId = null; flushIncremental(); }, 16);
+  };
+  const cancelFrame = (): void => {
+    if (frameId === null) return;
+    if (typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(frameId);
+    else view.clearTimeout(frameId);
+    frameId = null;
+  };
+
+  const reconcileAll = (invalidate: boolean): void => {
+    if (disposed) return;
+    cancelFrame();
+    pendingAdded.clear();
+    dirtyTargets.clear();
+    needsRemovalSweep = false;
+    if (invalidate) invalidateLibrarySnapshots();
+    const targets = new Set<Element>(badges.keys());
+    for (const link of extractMovieCardLinks(document, baseUrl())) {
+      if (link.anchor.closest('.mve-lib-panel')) continue;
+      targets.add(link.anchor.closest('.thumbnail') ?? link.anchor);
+    }
+    const snapshot = getLibraryBadgeSnapshot();
+    for (const target of targets) applyTarget(target, snapshot);
+  };
+  const refresh = (): void => reconcileAll(true);
+  const onPageshow = (): void => { if (!disposed) reconcileAll(true); };
+  const onVisibilitychange = (): void => { if (!disposed && !document.hidden) reconcileAll(true); };
+
+  const observer = new MutationObserver((records) => {
+    if (disposed) return;
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        const node = record.target as Element | null;
+        if (node && typeof node.closest === 'function') dirtyTargets.add(node.closest('.thumbnail') ?? node);
+        continue;
+      }
+      const parent = record.target as Element | null;
+      for (const node of record.removedNodes) {
+        if (node.nodeType === 1 && (node as Element).classList.contains('mve-card-badge')) continue;
+        needsRemovalSweep = true;
+        if (parent && typeof parent.closest === 'function') {
+          const cardTarget = parent.closest('.thumbnail')
+            ?? (typeof parent.matches === 'function' && parent.matches('a[href]') ? parent : null);
+          if (cardTarget) dirtyTargets.add(cardTarget);
+        }
+      }
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        const element = node as Element;
+        if (element.classList.contains('mve-card-badge')) continue;
+        pendingAdded.add(element);
+      }
+    }
+    if (needsRemovalSweep || pendingAdded.size || dirtyTargets.size) scheduleFrame();
   });
+
   const cleanup = (): void => {
     if (disposed) return;
-    disposed = true; observer.disconnect(); options.signal?.removeEventListener('abort', cleanup);
-    for (const b of badges) b.badge.remove();
-    badges = [];
+    disposed = true;
+    cancelFrame();
+    observer.disconnect();
+    localAbort.abort();
+    options.signal?.removeEventListener('abort', cleanup);
+    pendingAdded.clear();
+    dirtyTargets.clear();
+    needsRemovalSweep = false;
+    for (const b of badges.values()) b.badge.remove();
+    badges.clear();
   };
-  refresh();
-  if (document.documentElement) observer.observe(document.documentElement, { childList: true, subtree: true });
+
   options.signal?.addEventListener('abort', cleanup, { once: true });
   if (options.signal?.aborted) cleanup();
+  if (!disposed) {
+    view.addEventListener('pageshow', onPageshow, { signal: localAbort.signal });
+    document.addEventListener('visibilitychange', onVisibilitychange, { signal: localAbort.signal });
+    reconcileAll(false);
+    if (document.documentElement) observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+  }
   return Object.assign(cleanup, { refresh });
 }
 
@@ -173,7 +277,7 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
     const s = el('section', 'mve-sec'); s.appendChild(el('h3', '', title)); parent.appendChild(s); return s;
   }
   function setStatus(msg: string): void { if (statusBox) statusBox.textContent = msg; }
-  function notifyChange(): void { refreshLauncher(); ctx.onStateChange?.(); }
+  function notifyChange(): void { if (disposed) return; refreshLauncher(); ctx.onStateChange?.(); }
 
   function updateWarn(): void {
     if (!warnBox) return;
@@ -182,7 +286,7 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
     warnBox.textContent = warnBox.hidden ? '' : `本地存储占用约 ${(bytes / 1048576).toFixed(2)} MiB，已超过 5 MiB 警戒线。建议导出备份后清理字幕缓存或精简笔记。`;
   }
   function refreshLauncher(): void {
-    if (!launcher) return;
+    if (disposed || !launcher) return;
     const unread = countUnreadFollows();
     launcher.textContent = libraryButtonLabel(unread);
     launcher.classList.toggle('is-unread', unread > 0);
@@ -670,7 +774,7 @@ export function createLibraryUi(ctx: LibraryUiContext): LibraryUiHandle {
 
   return {
     openLibrary, closeLibrary, isOpen: () => overlay !== null, refreshLauncher, mountFloatingLauncher,
-    dispose(): void { if (!disposed) { closeLibrary(); mountFloatingLauncher(false); disposed = true; } },
+    dispose(): void { if (disposed) return; disposed = true; closeLibrary(); cancelAsyncOps(); launcher?.remove(); launcher = null; },
   };
 }
 
