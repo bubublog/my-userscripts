@@ -186,8 +186,7 @@ onReady(() => {
     toastFadeTimer = null;
     toastRemoveTimer = null;
     button.removeEventListener('click', onClick);
-    window.removeEventListener('pagehide', dispose);
-    window.removeEventListener('beforeunload', dispose);
+    window.removeEventListener('pagehide', onPageHide);
     manualDialogCleanup?.();
     manualDialogCleanup = null;
     toastEl?.remove();
@@ -196,9 +195,13 @@ onReady(() => {
     styleEl.remove();
   }
 
+  function onPageHide(event: PageTransitionEvent): void {
+    // Keep the mounted UI when entering bfcache; only tear down on real navigation away.
+    if (!event.persisted) dispose();
+  }
+
   button.addEventListener('click', onClick);
-  window.addEventListener('pagehide', dispose);
-  window.addEventListener('beforeunload', dispose);
+  window.addEventListener('pagehide', onPageHide);
   (document.body ?? document.documentElement).appendChild(button);
 
   // Initial count + bounded wait for late-rendered #postlist.
