@@ -162,11 +162,11 @@ function main(): void {
       lifecycleAbort.abort();
       scanner.dispose();
       menu.dispose();
+      fetcher.dispose();
       styleEl.remove();
       globalScope[GLOBAL_FLAG] = false;
     };
 
-    window.addEventListener('beforeunload', cleanup, { signal: lifecycleAbort.signal });
     window.addEventListener(
       'pagehide',
       (event: PageTransitionEvent) => {

@@ -1,3 +1,4 @@
+import { toSafeHttpUrl as toSharedSafeHttpUrl } from '@my-userscripts/shared';
 import type { AvCodeKind } from './matcher';
 
 export type EngineId =
@@ -18,20 +19,11 @@ export interface SearchEngine {
 
 /**
  * Parse and return an absolute URL only when it uses http: or https:.
- * Rejects javascript:, data:, vbscript:, control characters, and malformed URLs.
+ * Delegates to shared toSafeHttpUrl while preserving nullish input and empty-base handling.
  */
 export function toSafeHttpUrl(raw: string | null | undefined, base?: string): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
-  if (/^(?:javascript|data|vbscript|file|blob|about):/i.test(trimmed)) return null;
-  try {
-    const url = base ? new URL(trimmed, base) : new URL(trimmed);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    return url.href;
-  } catch {
-    return null;
-  }
+  return toSharedSafeHttpUrl(raw, base || undefined);
 }
 
 /**

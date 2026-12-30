@@ -483,6 +483,7 @@ export function parseFc2HubHtml(
 export const CACHE_STORAGE_KEY = 'avqs_detail_cache_v1';
 export const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const CACHE_MAX_ENTRIES = 200;
+export const CACHE_FLUSH_DELAY_MS = 2000; // coalesce cache-hit timestamp writes within 2s
 
 export interface CacheEntry {
   /** Last access timestamp (ms). Updated on cache hits for LRU semantics. */
@@ -551,6 +552,7 @@ export interface FetcherDeps {
   saveCache?: (data: CacheData) => void;
   now?: () => number;
   timeoutMs?: number;
+  cacheFlushDelayMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -693,6 +695,10 @@ async function fetchFromFc2Hub(
 export interface DetailFetcher {
   fetchDetail(code: string, kind: AvCodeKind): Promise<AvDetail | null>;
   clearCache(): void;
+  /** Immediately persist pending cache-hit timestamps (if any) and cancel their timer. */
+  flushCache(): void;
+  /** Cancel the pending write timer and flush pending hit timestamps once. Idempotent. */
+  dispose(): void;
 }
 
 export function createDetailFetcher(deps: FetcherDeps = {}): DetailFetcher {
@@ -700,6 +706,11 @@ export function createDetailFetcher(deps: FetcherDeps = {}): DetailFetcher {
   const now = deps.now ?? (() => Date.now());
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const inFlight = new Map<string, Promise<AvDetail | null>>();
+
+  const cacheFlushDelayMs = Math.max(0, deps.cacheFlushDelayMs ?? CACHE_FLUSH_DELAY_MS);
+  const pendingHits = new Map<string, number>();
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
 
   let memoryFallback: CacheData = {};
   const loadCache: () => unknown = deps.loadCache ?? (() => {
@@ -719,16 +730,63 @@ export function createDetailFetcher(deps: FetcherDeps = {}): DetailFetcher {
     }
   });
 
+  const clearFlushTimer = (): void => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  };
+
+  /**
+   * Overlay pending hit timestamps onto entries that exist in `raw` (never re-adding missing keys).
+   * Applying before pruneCache keeps sliding TTL and LRU ordering accurate before hits reach disk.
+   */
+  const overlayPendingHits = (raw: unknown): { data: unknown; applied: boolean } => {
+    if (pendingHits.size === 0 || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { data: raw, applied: false };
+    }
+    const merged: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+    let applied = false;
+    for (const [key, ts] of pendingHits) {
+      const entry = merged[key];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const prevTs = (entry as Partial<CacheEntry>).ts;
+      const nextTs = typeof prevTs === 'number' ? Math.max(prevTs, ts) : ts;
+      merged[key] = { ...(entry as Record<string, unknown>), ts: nextTs };
+      if (nextTs !== prevTs) applied = true;
+    }
+    return { data: merged, applied };
+  };
+
+  const flushPendingHits = (): void => {
+    clearFlushTimer();
+    if (pendingHits.size === 0) return;
+    try {
+      // Re-read the latest cache table so concurrent additions are preserved and evictions win.
+      const { data, applied } = overlayPendingHits(loadCache());
+      if (applied) saveCache(pruneCache(data, now()));
+      pendingHits.clear();
+    } catch {
+      // Keep pending timestamps in memory for a future flush if storage read/write failed.
+    }
+  };
+
+  const scheduleFlush = (): void => {
+    if (flushTimer !== null || pendingHits.size === 0) return;
+    flushTimer = setTimeout(flushPendingHits, cacheFlushDelayMs);
+  };
+
   async function fetchDetail(codeInput: string, kind: AvCodeKind): Promise<AvDetail | null> {
     const code = String(codeInput ?? '').trim().toUpperCase();
     if (!code || code.length > 40) return null;
 
     try {
-      const current = pruneCache(loadCache(), now());
+      const { data } = overlayPendingHits(loadCache());
+      const current = pruneCache(data, now());
       const hit = current[code];
       if (hit) {
-        current[code] = { ...hit, ts: now() };
-        saveCache(current);
+        pendingHits.set(code, Math.max(hit.ts, now()));
+        scheduleFlush();
         return hit.detail;
       }
     } catch {
@@ -754,9 +812,13 @@ export function createDetailFetcher(deps: FetcherDeps = {}): DetailFetcher {
 
       if (detail) {
         try {
-          const latest = pruneCache(loadCache(), now());
+          const { data } = overlayPendingHits(loadCache());
+          const latest = pruneCache(data, now());
           latest[code] = { ts: now(), detail };
           saveCache(pruneCache(latest, now()));
+          // The immediate write above already persisted pending timestamps for surviving entries.
+          pendingHits.clear();
+          clearFlushTimer();
         } catch {
           // Ignore cache write errors.
         }
@@ -776,12 +838,22 @@ export function createDetailFetcher(deps: FetcherDeps = {}): DetailFetcher {
   return {
     fetchDetail,
     clearCache(): void {
+      clearFlushTimer();
+      pendingHits.clear();
       memoryFallback = {};
       try {
         saveCache({});
       } catch {
         // ignore
       }
+    },
+    flushCache(): void {
+      flushPendingHits();
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      flushPendingHits();
     },
   };
 }
