@@ -14,7 +14,6 @@ import {
   installHistoryRouter,
   interceptTopicLinkClick,
   isAbortError,
-  parsePostNumberFromAttrs,
   postBodyForMarkdown,
   readPostId,
   readPostNumber,
@@ -29,17 +28,25 @@ import {
 } from './ai';
 import { CSS } from './styles';
 import {
-  applyPostDecorations,
   copyTextToClipboard,
   createAiResultPanel,
   createSettingsDialog,
   downloadMarkdownFile,
+  ensureToolbarElement,
   type AiPanelHandle,
   type SettingsDialogHandle,
 } from './ui';
+import { installPageLifecycle } from './lifecycle';
+import {
+  findFloorOneUsername,
+  getUsernameOfPost,
+  MutationScanQueue,
+  OpIdentityTracker,
+  POST_SELECTOR,
+  scanPostElement,
+} from './scanner';
 
 const GLOBAL_FLAG = '__linuxdoEnhanceLoaded';
-const POST_SELECTOR = '.topic-post, article[data-post-number]';
 
 interface AiRunContext {
   controller: AbortController;
@@ -62,6 +69,11 @@ function main(): void {
     const topicScope = new TopicTaskScope();
     const postCache = new TopicPostCache();
     let currentTopicId = extractTopicId(window.location.href);
+    const opIdentity = new OpIdentityTracker();
+    opIdentity.setTopic(currentTopicId);
+    const scanQueue = new MutationScanQueue();
+    let observer: MutationObserver | null = null;
+    let pageLifecycle: ReturnType<typeof installPageLifecycle> | null = null;
     let rafId: number | null = null;
     let aiRun: AiRunContext | null = null;
     let lastAiOnlyFirstPost = false;
@@ -72,7 +84,6 @@ function main(): void {
     let testConnAbort: AbortController | null = null;
     let toastEl: HTMLElement | null = null;
     let toastTimer: number | null = null;
-    const knownOpUsernames = new Map<number, string>();
 
     const styleEl = createStyle(CSS);
 
@@ -110,95 +121,44 @@ function main(): void {
       return out;
     }
 
-    function getUsernameOfPost(postEl: Element): string {
-      const link = postEl.querySelector('.names .username, .creator .username, .post-info .username, a.username[data-user-card], a.username');
-      const userCard = link?.getAttribute('data-user-card')?.trim();
-      return userCard || link?.textContent?.trim() || '';
-    }
-
-    function resolveOpUsername(topicId: number, posts: HTMLElement[]): string | null {
-      const cached = knownOpUsernames.get(topicId);
-      if (cached) return cached;
-      for (const el of posts) {
-        const num = readPostNumber(el) ?? parsePostNumberFromAttrs(el.getAttribute('data-post-number'), el.id);
-        if (num === 1) {
-          const name = getUsernameOfPost(el);
-          if (name) {
-            knownOpUsernames.set(topicId, name);
-            return name;
-          }
-        }
-      }
-      return null;
-    }
-
     function applyVisualClasses(): void {
       document.documentElement.style.setProperty('--ldx-content-max-width', `${config.contentMaxWidth}px`);
       document.body?.classList.toggle('ldx-wide-layout', config.wideLayout);
       document.body?.classList.toggle('ldx-clean-mode', config.cleanMode);
     }
 
-    function scanPosts(): void {
-      const posts = getPostElements();
-      const opUsername = currentTopicId !== null ? resolveOpUsername(currentTopicId, posts) : null;
-      const keywords = config.keywordFilterEnabled ? config.blockedKeywords : [];
+    function scanPostElements(posts: HTMLElement[]): void {
+      const options = {
+        topicId: currentTopicId,
+        opUsername: opIdentity.current,
+        keywords: config.keywordFilterEnabled ? config.blockedKeywords : [],
+        showFloorNumber: config.showFloorNumber,
+        highlightOp: config.highlightOp,
+      };
+      for (const el of posts) scanPostElement(el, options);
+    }
 
-      for (const el of posts) {
-        const postNum = readPostNumber(el) ?? parsePostNumberFromAttrs(el.getAttribute('data-post-number'), el.id);
-        const author = getUsernameOfPost(el);
-        const isOp = Boolean(opUsername && author && author.toLowerCase() === opUsername.toLowerCase());
-        const cookedEl = el.querySelector<HTMLElement>('.cooked');
-        let matched: string[] = [];
-        if (keywords.length) {
-          const bodyText = (cookedEl ?? el).textContent?.toLowerCase() ?? '';
-          matched = keywords.filter((kw) => bodyText.includes(kw.toLowerCase()));
-        }
-        if (keywords.length && matched.length) {
-          const sig = matched.join('\u0001');
-          if (el.dataset.ldxKwSig !== sig) {
-            el.dataset.ldxKwSig = sig;
-            el.dataset.ldxKwExpanded = '0';
-          }
-        } else {
-          delete el.dataset.ldxKwSig;
-          delete el.dataset.ldxKwExpanded;
-        }
-        applyPostDecorations(
-          {
-            postEl: el,
-            floorHost: el.querySelector<HTMLElement>('.post-info') ?? el.querySelector<HTMLElement>('.names'),
-            usernameNode: el.querySelector<HTMLElement>('.names .username, .creator .username, .post-info .username, a.username'),
-            bodyHost: cookedEl?.parentElement ?? el,
-            cookedEl,
-          },
-          {
-            postNumber: postNum,
-            showFloorNumber: config.showFloorNumber,
-            isOp,
-            highlightOp: config.highlightOp,
-            matchedKeywords: matched,
-            expanded: el.dataset.ldxKwExpanded === '1',
-          },
-        );
-
-        // Single-post Markdown copy button (delegated via data-ldx-action).
-        let copyBtn = el.querySelector<HTMLButtonElement>('.ldx-copy-post-md');
-        if (currentTopicId !== null) {
-          if (!copyBtn) {
-            copyBtn = document.createElement('button');
-            copyBtn.type = 'button';
-            copyBtn.className = 'ldx-btn ldx-copy-post-md';
-            copyBtn.dataset.ldxAction = 'copy-post-md';
-            copyBtn.textContent = '复制 MD';
-            copyBtn.title = '复制本楼 Markdown';
-            const host = el.querySelector('.post-controls .actions') ?? el.querySelector('.post-controls') ?? el.querySelector('.topic-body') ?? el;
-            host.appendChild(copyBtn);
-          }
-          if (postNum !== null) copyBtn.dataset.postNumber = String(postNum);
-        } else {
-          copyBtn?.remove();
-        }
+    function decorateTopicRow(row: HTMLElement): void {
+      if (!config.showTopicCreatedTime || row.querySelector('.ldx-topic-created')) return;
+      const candidates: Array<string | null> = [row.getAttribute('title')];
+      for (const node of Array.from(row.querySelectorAll('[title]')).slice(0, 6)) {
+        candidates.push(node.getAttribute('title'));
       }
+      let found: string | null = null;
+      for (const title of candidates) {
+        found = extractCreatedTimeText({ title });
+        if (found) break;
+      }
+      if (!found) return;
+      const badge = document.createElement('span');
+      badge.className = 'ldx-topic-created';
+      badge.textContent = `创建 ${found}`;
+      const host = row.querySelector('.main-link, .link-top-line') ?? row.querySelector('.title') ?? row;
+      host.appendChild(badge);
+    }
+
+    function scanTopicRows(rows: HTMLElement[]): void {
+      for (const row of rows) decorateTopicRow(row);
     }
 
     function scanTopicCreatedTimes(): void {
@@ -210,84 +170,18 @@ function main(): void {
       let checked = 0;
       for (const row of Array.from(rows)) {
         if (++checked > 120) break;
-        if (row.querySelector('.ldx-topic-created')) continue;
-        const candidates: Array<string | null> = [row.getAttribute('title')];
-        for (const node of Array.from(row.querySelectorAll('[title]')).slice(0, 6)) {
-          candidates.push(node.getAttribute('title'));
-        }
-        let found: string | null = null;
-        for (const title of candidates) {
-          found = extractCreatedTimeText({ title });
-          if (found) break;
-        }
-        if (!found) continue;
-        const badge = document.createElement('span');
-        badge.className = 'ldx-topic-created';
-        badge.textContent = `创建 ${found}`;
-        const host = row.querySelector('.main-link, .link-top-line') ?? row.querySelector('.title') ?? row;
-        host.appendChild(badge);
+        decorateTopicRow(row);
       }
     }
 
     function ensureToolbar(): void {
-      if (currentTopicId === null) {
-        document.querySelectorAll('.ldx-toolbar').forEach((n) => n.remove());
-        return;
-      }
-      let toolbar = document.querySelector<HTMLElement>('.ldx-toolbar');
-      if (!toolbar || !toolbar.isConnected) {
-        toolbar?.remove();
-        toolbar = document.createElement('div');
-        toolbar.className = 'ldx-toolbar';
-        toolbar.setAttribute('role', 'toolbar');
-        toolbar.setAttribute('aria-label', 'Linux.do 增强工具条');
-
-        const mkBtn = (label: string, action: string, primary = false) => {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = primary ? 'ldx-btn ldx-btn-primary' : 'ldx-btn';
-          b.dataset.ldxAction = action;
-          b.textContent = label;
-          return b;
-        };
-
-        toolbar.append(
-          mkBtn('AI 总结', 'ai-summary', true),
-          mkBtn('只看楼主', 'op-only'),
-          mkBtn('复制整帖 MD', 'export-copy'),
-          mkBtn('下载 MD', 'export-download'),
-        );
-        const status = document.createElement('span');
-        status.className = 'ldx-toolbar-status';
-        status.setAttribute('role', 'status');
-        status.setAttribute('aria-live', 'polite');
-        status.textContent = '';
-        const toggleBtn = mkBtn('收起', 'toolbar-toggle');
-        toggleBtn.title = '收起/展开悬浮工具条';
-        toolbar.append(status, toggleBtn);
-
-        const postStream = document.querySelector('.post-stream');
-        const anchor = postStream?.parentNode ?? document.querySelector('#topic .container, .container.posts, main#main-outlet');
-        if (anchor) {
-          if (postStream && postStream.parentNode === anchor) anchor.insertBefore(toolbar, postStream);
-          else anchor.prepend(toolbar);
-        }
-      }
-
-      const aiBtn = toolbar.querySelector<HTMLButtonElement>('[data-ldx-action="ai-summary"]');
-      const opBtn = toolbar.querySelector<HTMLButtonElement>('[data-ldx-action="op-only"]');
-      if (aiBtn) {
-        aiBtn.hidden = !config.aiEnabled;
-        if (aiBtn.textContent !== 'AI 总结') aiBtn.textContent = 'AI 总结';
-      }
-
-      if (opBtn) {
-        opBtn.hidden = !config.showOnlyOpButton;
-        const activeFilter = new URL(window.location.href).searchParams.get('username_filters');
-        const label = activeFilter ? '取消只看楼主' : '只看楼主';
-        if (opBtn.textContent !== label) opBtn.textContent = label;
-        opBtn.setAttribute('aria-pressed', activeFilter ? 'true' : 'false');
-      }
+      ensureToolbarElement(document, {
+        topicId: currentTopicId,
+        aiEnabled: config.aiEnabled,
+        showOnlyOpButton: config.showOnlyOpButton,
+        activeUsernameFilter:
+          currentTopicId !== null ? new URL(window.location.href).searchParams.get('username_filters') : null,
+      });
     }
 
     function ensureFab(): void {
@@ -327,16 +221,43 @@ function main(): void {
       applyVisualClasses();
       ensureToolbar();
       ensureFab();
-      scanPosts();
+      const posts = getPostElements();
+      opIdentity.resolveFull(currentTopicId, posts);
+      scanPostElements(posts);
       scanTopicCreatedTimes();
+    }
+
+    function flushScheduledScan(): void {
+      if (disposed) return;
+      if (checkRouteChange()) scanQueue.requestFull();
+      const batch = scanQueue.take();
+
+      if (batch.full) {
+        scanAll();
+        observer?.takeRecords();
+        return;
+      }
+      if (!batch.chrome && batch.posts.length === 0 && batch.topicRows.length === 0) return;
+
+      // Only route changes, config changes and OP identity changes trigger a full post pass.
+      if (opIdentity.inspectAffected(batch.posts)) {
+        scanAll();
+        observer?.takeRecords();
+        return;
+      }
+
+      ensureToolbar();
+      ensureFab();
+      scanPostElements(batch.posts);
+      scanTopicRows(batch.topicRows);
+      observer?.takeRecords();
     }
 
     function scheduleScan(): void {
       if (disposed || rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        checkRouteChange();
-        scanAll();
+        flushScheduledScan();
       });
     }
 
@@ -351,15 +272,17 @@ function main(): void {
       exportMode = null;
     }
 
-    function checkRouteChange(): void {
+    function checkRouteChange(): boolean {
       const nextTopicId = extractTopicId(window.location.href);
-      if (nextTopicId === currentTopicId) return;
+      if (nextTopicId === currentTopicId) return false;
       currentTopicId = nextTopicId;
+      opIdentity.setTopic(nextTopicId);
       closeAiDrawer();
       cleanupTopicTasks();
       aiSummaryCache.clear();
       lastAiOnlyFirstPost = false;
       document.querySelectorAll('.ldx-toolbar').forEach((n) => n.remove());
+      return true;
     }
 
     function closeAiDrawer(): void {
@@ -573,13 +496,14 @@ function main(): void {
         return;
       }
       const posts = getPostElements();
-      let op = resolveOpUsername(currentTopicId, posts);
+      let op = opIdentity.current ?? findFloorOneUsername(posts);
+      if (op) opIdentity.remember(currentTopicId, op);
       if (!op) {
         setToolbarStatus('正在读取楼主用户名…');
         try {
           const first = await fetchTopicPosts(currentTopicId, { maxPosts: 1, signal: topicScope.signal, cache: postCache });
           op = first.posts[0]?.username ?? null;
-          if (op) knownOpUsernames.set(currentTopicId, op);
+          if (op) opIdentity.remember(currentTopicId, op);
         } catch (err) {
           if (!isAbortError(err)) showToast('读取楼主信息失败，请稍后重试');
           setToolbarStatus('');
@@ -611,6 +535,7 @@ function main(): void {
           try {
             config = saveConfig(draft);
             applyVisualClasses();
+            scanQueue.requestFull();
             scheduleScan();
             settingsDialog?.close();
             showToast('设置已保存并应用');
@@ -716,6 +641,7 @@ function main(): void {
             actionEl.textContent = expanded
               ? `${kwPart.replace(/^已展开/, '已折叠屏蔽')}（点击展开）`
               : `${kwPart.replace(/^已折叠屏蔽/, '已展开')}（点击收起）`;
+            scanQueue.enqueuePost(postEl);
             scheduleScan();
           }
           return true;
@@ -779,36 +705,36 @@ function main(): void {
     }
 
     const onPopOrHash = () => {
-      checkRouteChange();
+      if (checkRouteChange()) scanQueue.requestFull();
       scheduleScan();
     };
     document.addEventListener('click', onDocumentClick, { capture: true, signal: lifecycleAbort.signal });
     document.addEventListener('keydown', onKeydown, { signal: lifecycleAbort.signal });
     const restoreHistoryRouter = installHistoryRouter(history, window, onPopOrHash);
 
-    const observer = new MutationObserver((records) => {
+    observer = new MutationObserver((records) => {
       if (disposed) return;
-      let relevant = false;
-      for (const record of records) {
-        if (record.type !== 'childList') continue;
-        if (record.target instanceof Element && record.target.closest('.ldx-modal-backdrop, .ldx-toast, .ldx-ai-panel')) continue;
-        relevant = true;
-        break;
-      }
-      if (relevant) scheduleScan();
+      if (scanQueue.collect(records)) scheduleScan();
     });
-    observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.body ?? document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-post-number', 'data-post-id', 'id'],
+      characterData: true,
+    });
 
     let cleanedUp = false;
     const dispose = () => {
       if (cleanedUp) return;
       cleanedUp = true;
       disposed = true;
+      pageLifecycle?.dispose();
       lifecycleAbort.abort();
       cleanupTopicTasks();
       testConnAbort?.abort();
       testConnAbort = null;
-      observer.disconnect();
+      observer?.disconnect();
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       rafId = null;
       if (toastTimer !== null) window.clearTimeout(toastTimer);
@@ -834,14 +760,7 @@ function main(): void {
       globalScope[GLOBAL_FLAG] = false;
     };
 
-    window.addEventListener(
-      'pagehide',
-      (event: PageTransitionEvent) => {
-        if (!event.persisted) dispose();
-      },
-      { signal: lifecycleAbort.signal },
-    );
-    window.addEventListener('beforeunload', dispose, { signal: lifecycleAbort.signal });
+    pageLifecycle = installPageLifecycle(window, dispose);
 
     try {
       if (typeof GM_registerMenuCommand === 'function') {
@@ -852,6 +771,7 @@ function main(): void {
     }
 
     scanAll();
+    observer?.takeRecords();
   });
 }
 

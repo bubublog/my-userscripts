@@ -1,3 +1,5 @@
+import { toSafeHttpUrl as sharedToSafeHttpUrl } from '@my-userscripts/shared';
+
 export interface TopicPost {
   id: number;
   postNumber: number;
@@ -122,14 +124,8 @@ export function isAbortError(err: unknown): boolean {
 }
 
 export function toSafeHttpUrl(value: string | null | undefined, base = 'https://linux.do/'): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  try {
-    const url = new URL(value.trim(), base);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    return url.href;
-  } catch {
-    return null;
-  }
+  if (typeof value !== 'string') return null;
+  return sharedToSafeHttpUrl(value, base);
 }
 
 /** Pure link decision helper. Only plain left-clicks on same-origin topic title URLs qualify. */
@@ -153,14 +149,15 @@ export function shouldInterceptTopicLink(
   if (flags.metaKey || flags.ctrlKey || flags.shiftKey || flags.altKey) return false;
 
   let base: URL;
-  let url: URL;
   try {
     base = new URL(currentHref);
-    url = new URL(trimmed, base.href);
   } catch {
     return false;
   }
-  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.origin !== base.origin) return false;
+  const safeUrl = toSafeHttpUrl(trimmed, base.href);
+  if (!safeUrl) return false;
+  const url = new URL(safeUrl);
+  if (url.origin !== base.origin) return false;
   // Discourse topic route: /t/<id> or /t/<slug>/<id> with optional /postNumber. Never /c/, /u/, etc.
   return /^\/t\/(?:[^/?#]+\/)?\d+(?:\/\d+)?\/?$/.test(url.pathname);
 }
@@ -248,15 +245,15 @@ export function interceptTopicLinkClick(
     return false;
   }
 
-  const safeUrl = rawHref ? new URL(rawHref, options.currentHref) : null;
-  if (!safeUrl || (safeUrl.protocol !== 'http:' && safeUrl.protocol !== 'https:')) return false;
+  const safeUrl = rawHref ? toSafeHttpUrl(rawHref, options.currentHref) : null;
+  if (!safeUrl) return false;
 
   event.preventDefault();
   event.stopPropagation();
   event.stopImmediatePropagation();
   const openWindow =
     options.openWindow ?? ((url: string, targetName: string, features: string) => window.open(url, targetName, features));
-  openWindow(safeUrl.href, '_blank', 'noopener,noreferrer');
+  openWindow(safeUrl, '_blank', 'noopener,noreferrer');
   return true;
 }
 

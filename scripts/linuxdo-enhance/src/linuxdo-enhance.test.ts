@@ -5,11 +5,15 @@ import { fileURLToPath } from 'node:url';
 // @ts-expect-error -- node --test requires explicit .ts extensions
 import { CONFIG_STORAGE_KEY, CURRENT_CONFIG_VERSION, DEFAULT_CONFIG, loadConfig, sanitizeConfig, validateLoopbackEndpoint } from './config.ts';
 // @ts-expect-error -- node --test requires explicit .ts extensions
-import { cookedToMarkdown, extractCreatedTimeText, extractTopicId, fetchSinglePost, fetchTopicPosts, installHistoryRouter, interceptTopicLinkClick, isTopicTitleAnchor, parsePostNumberFromAttrs, postBodyForMarkdown, shouldInterceptTopicLink, TopicFetchError, TopicPostCache, TopicTaskScope, type FetchLike, type TopicPost } from './discourse.ts';
+import { cookedToMarkdown, extractCreatedTimeText, extractTopicId, fetchSinglePost, fetchTopicPosts, installHistoryRouter, interceptTopicLinkClick, isTopicTitleAnchor, parsePostNumberFromAttrs, postBodyForMarkdown, shouldInterceptTopicLink, toSafeHttpUrl, TopicFetchError, TopicPostCache, TopicTaskScope, type FetchLike, type TopicPost } from './discourse.ts';
 // @ts-expect-error -- node --test requires explicit .ts extensions
 import { SUMMARY_SYSTEM_PROMPT, buildChatRequestBody, buildSummaryPrompt, isLowValueReply, parseChatCompletionResponse, requestAiSummary, stripQuoteLines, testMagpieConnection } from './ai.ts';
 // @ts-expect-error -- node --test requires explicit .ts extensions
-import { applyPostDecorations, createAiResultPanel, renderSafeMarkdown } from './ui.ts';
+import { applyPostDecorations, createAiResultPanel, ensureToolbarElement, renderSafeMarkdown } from './ui.ts';
+// @ts-expect-error -- node --test requires explicit .ts extensions
+import { installPageLifecycle } from './lifecycle.ts';
+// @ts-expect-error -- node --test requires explicit .ts extensions
+import { MutationScanQueue, OpIdentityTracker, scanPostElement, type PostScanOptions } from './scanner.ts';
 
 const meta = JSON.parse(
   readFileSync(fileURLToPath(new URL('../meta.json', import.meta.url)), 'utf8'),
@@ -889,12 +893,16 @@ interface MiniDoc {
   innerHtmlWrites: number;
   createElement(tag: string): MiniEl;
   createTextNode(text: string): MiniText;
+  querySelector(selector: string): MiniEl | null;
+  querySelectorAll(selector: string): MiniEl[];
 }
 
 class MiniText {
+  readonly nodeType = 3;
   parentNode: MiniEl | null = null;
   textContent: string;
   constructor(text: string) { this.textContent = text; }
+  get parentElement(): MiniEl | null { return this.parentNode; }
   remove() {
     if (!this.parentNode) return;
     this.parentNode.childNodes = this.parentNode.childNodes.filter((n) => n !== this);
@@ -924,8 +932,26 @@ function matchesCompound(el: MiniEl, compound: string): boolean {
   return true;
 }
 
+function matchesMiniSelector(el: MiniEl, selector: string): boolean {
+  return selector.split(',').some((rawPart) => {
+    const part = rawPart.trim();
+    if (!part) return false;
+    const chain = part.split(/\s+/).filter(Boolean);
+    if (!matchesCompound(el, chain[chain.length - 1]!)) return false;
+    let ancestor: MiniEl | null = el.parentNode;
+    for (let i = chain.length - 2; i >= 0; i--) {
+      while (ancestor && !matchesCompound(ancestor, chain[i]!)) ancestor = ancestor.parentNode;
+      if (!ancestor) return false;
+      ancestor = ancestor.parentNode;
+    }
+    return true;
+  });
+}
+
 class MiniEl {
+  readonly nodeType = 1;
   tagName: string;
+  id = '';
   parentNode: MiniEl | null = null;
   childNodes: MiniChild[] = [];
   dataset: Record<string, string | undefined> = {};
@@ -989,6 +1015,8 @@ class MiniEl {
   get isConnected(): boolean {
     return this.parentNode !== null;
   }
+  get parentElement(): MiniEl | null { return this.parentNode; }
+  get ownerDocument(): MiniDoc { return this.doc; }
   setAttribute(k: string, v: string) { this.attrs[k] = String(v); }
   getAttribute(k: string) {
     if (k in this.attrs) return this.attrs[k];
@@ -1000,7 +1028,7 @@ class MiniEl {
   }
   removeAttribute(k: string) { delete this.attrs[k]; }
   matches(selector: string): boolean {
-    return selector.split(',').some((part) => matchesCompound(this, part));
+    return matchesMiniSelector(this, selector);
   }
   closest(selector: string): MiniEl | null {
     let cur: MiniEl | null = this;
@@ -1027,6 +1055,22 @@ class MiniEl {
     this.childNodes = [];
     this.text = '';
     this.append(...nodes);
+  }
+  prepend(...nodes: Array<MiniChild | string>) {
+    const first = this.childNodes[0] ?? null;
+    for (const n of nodes) {
+      const child = typeof n === 'string' ? this.doc.createTextNode(n) : n;
+      this.insertBefore(child, first);
+    }
+  }
+  insertBefore<T extends MiniChild>(child: T, ref: MiniChild | null): T {
+    if (!ref) return this.appendChild(child);
+    child.remove();
+    const idx = this.childNodes.indexOf(ref);
+    child.parentNode = this;
+    if (idx === -1) this.childNodes.push(child);
+    else this.childNodes.splice(idx, 0, child);
+    return child;
   }
   remove() {
     if (!this.parentNode) return;
@@ -1055,6 +1099,8 @@ function makeMiniDoc(): MiniDoc {
     innerHtmlWrites: 0,
     createElement(tag: string) { return new MiniEl(tag, doc); },
     createTextNode(text: string) { return new MiniText(String(text)); },
+    querySelector(selector: string) { return doc.body.querySelector(selector); },
+    querySelectorAll(selector: string) { return doc.body.querySelectorAll(selector); },
   };
   doc.body = doc.createElement('body');
   return doc;
@@ -1354,4 +1400,414 @@ test('AI floating drawer mounts safely, switches scope, renders markdown without
     if (prevDoc === undefined) delete g.document;
     else g.document = prevDoc;
   }
+});
+
+function makeMiniPost(doc: MiniDoc, postNumber: number, username: string, bodyText: string) {
+  const post = doc.createElement('article');
+  post.className = 'topic-post';
+  post.dataset.postNumber = String(postNumber);
+  post.id = `post_${postNumber}`;
+
+  const names = doc.createElement('div');
+  names.className = 'names';
+  const user = doc.createElement('a');
+  user.className = 'username';
+  user.setAttribute('data-user-card', username);
+  user.textContent = username;
+  names.appendChild(user);
+
+  const body = doc.createElement('div');
+  body.className = 'topic-body';
+  const cooked = doc.createElement('div');
+  cooked.className = 'cooked';
+  const p = doc.createElement('p');
+  p.textContent = bodyText;
+  cooked.appendChild(p);
+  const controls = doc.createElement('div');
+  controls.className = 'post-controls';
+  const actions = doc.createElement('div');
+  actions.className = 'actions';
+  controls.appendChild(actions);
+  body.append(cooked, controls);
+  post.append(names, body);
+  return { post, names, user, body, cooked, controls, actions };
+}
+
+function miniScanOptions(overrides: Partial<PostScanOptions> = {}): PostScanOptions {
+  return {
+    topicId: 101,
+    opUsername: null,
+    keywords: [],
+    showFloorNumber: true,
+    highlightOp: true,
+    ...overrides,
+  };
+}
+
+function childRecord(target: MiniEl, added: MiniChild[], removed: MiniChild[]): MutationRecord {
+  return { type: 'childList', target, addedNodes: added, removedNodes: removed } as unknown as MutationRecord;
+}
+
+function asHtml(el: MiniEl): HTMLElement {
+  return el as unknown as HTMLElement;
+}
+
+function asElementList(els: MiniEl[]): Element[] {
+  return els as unknown as Element[];
+}
+
+function makeTopicToolbarFixture() {
+  const doc = makeMiniDoc();
+  const container = doc.createElement('div');
+  container.className = 'container';
+  const stream = doc.createElement('div');
+  stream.className = 'post-stream';
+  container.appendChild(stream);
+  doc.body.appendChild(container);
+  const state = { topicId: 101, aiEnabled: true, showOnlyOpButton: true, activeUsernameFilter: null };
+  return { doc, container, stream, state };
+}
+
+class FakeLifecycleTarget {
+  private readonly listeners = new Map<string, Set<(event: Event) => void>>();
+
+  addEventListener(type: string, listener: (event: Event) => void): void {
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: Event) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  count(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+
+  dispatch(type: string, init: Record<string, unknown>): void {
+    for (const fn of Array.from(this.listeners.get(type) ?? [])) fn(init as unknown as Event);
+  }
+}
+
+test('page lifecycle: cancelled unload and two bfcache round trips keep one toolbar/listeners; final leave cleans once', () => {
+  const { doc, state } = makeTopicToolbarFixture();
+  const toolbar = ensureToolbarElement(doc as unknown as Document, state);
+  assert.ok(toolbar);
+
+  const target = new FakeLifecycleTarget();
+  const clickListener = () => undefined;
+  target.addEventListener('click', clickListener);
+  let disposeCalls = 0;
+  const lifecycle = installPageLifecycle(
+    target as unknown as Pick<Window, 'addEventListener' | 'removeEventListener'>,
+    () => {
+      disposeCalls++;
+      doc.querySelectorAll('.ldx-toolbar').forEach((node) => node.remove());
+      target.removeEventListener('click', clickListener);
+    },
+  );
+
+  assert.equal(target.count('pagehide'), 1);
+  assert.equal(target.count('beforeunload'), 0, '取消离站前会触发的 beforeunload 绝不绑定无条件销毁');
+  assert.equal(target.count('click'), 1);
+  assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 1);
+
+  // Leaving is cancelled: beforeunload can fire, but teardown must not happen.
+  target.dispatch('beforeunload', { defaultPrevented: true });
+  assert.equal(disposeCalls, 0);
+  assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 1);
+  assert.equal(target.count('click'), 1);
+
+  // Two bfcache round trips (pagehide persisted=true, pageshow, repeated).
+  for (let round = 0; round < 2; round++) {
+    target.dispatch('pagehide', { persisted: true });
+    assert.equal(disposeCalls, 0, `bfcache round ${round + 1} must not dispose`);
+    assert.equal(lifecycle.disposed, false);
+    assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 1);
+    assert.equal(target.count('pagehide'), 1, 'pagehide 监听器保持恰好一份');
+    assert.equal(target.count('click'), 1, '业务监听器保持恰好一份');
+
+    // Simulate pageshow: idempotent toolbar check must not duplicate anything.
+    assert.equal(ensureToolbarElement(doc as unknown as Document, state), toolbar);
+    assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 1);
+  }
+
+  // Final non-persisted pagehide performs one complete teardown, idempotently.
+  target.dispatch('pagehide', { persisted: false });
+  assert.equal(disposeCalls, 1);
+  assert.equal(lifecycle.disposed, true);
+  assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 0);
+  assert.equal(target.count('pagehide'), 0);
+  assert.equal(target.count('click'), 0);
+
+  lifecycle.dispose();
+  target.dispatch('pagehide', { persisted: false });
+  assert.equal(disposeCalls, 1);
+
+  const indexSrc = readFileSync(fileURLToPath(new URL('./index.ts', import.meta.url)), 'utf8');
+  assert.ok(!indexSrc.includes('beforeunload'), 'index.ts 不再绑定 beforeunload');
+  assert.match(indexSrc, /installPageLifecycle\(window, dispose\)/);
+});
+
+test('toSafeHttpUrl wrapper reuses shared guard for protocol allowlist, relative base and control characters', () => {
+  assert.equal(toSafeHttpUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1');
+  assert.equal(toSafeHttpUrl('  http://example.com/path  '), 'http://example.com/path');
+  assert.equal(toSafeHttpUrl('/t/topic/123'), 'https://linux.do/t/topic/123');
+  assert.equal(toSafeHttpUrl('../img.png', 'https://cdn.example.com/a/b/'), 'https://cdn.example.com/a/img.png');
+  assert.equal(toSafeHttpUrl('https://example.com/x', 'not-a-url'), null);
+  assert.equal(toSafeHttpUrl(null), null);
+  assert.equal(toSafeHttpUrl(undefined), null);
+
+  for (const badProtocol of [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///C:/Windows/win.ini',
+    'ftp://example.com/file',
+    'mailto:user@example.com',
+  ]) {
+    assert.equal(toSafeHttpUrl(badProtocol), null, badProtocol);
+    assert.equal(toSafeHttpUrl(badProtocol, 'https://linux.do/t/1'), null, `${badProtocol} with base`);
+  }
+
+  for (const controlUrl of [
+    'ht\rtps://example.com',
+    'https://example.com/a\nb',
+    'https://example.com/a\tb',
+    'https://example.com/a\u0000b',
+    'java\u0000script:alert(1)',
+    'https://\u0001example.com',
+    'https://example.com/\u007f',
+  ]) {
+    assert.equal(toSafeHttpUrl(controlUrl), null, JSON.stringify(controlUrl));
+    assert.equal(toSafeHttpUrl(controlUrl, 'https://linux.do/'), null, `${JSON.stringify(controlUrl)} with base`);
+  }
+
+  const discourseSrc = readFileSync(fileURLToPath(new URL('./discourse.ts', import.meta.url)), 'utf8');
+  assert.match(discourseSrc, /from '@my-userscripts\/shared'/);
+});
+
+test('incremental scan: single-floor body replacement rescans 1 floor instead of 12 (12 -> 1 comparison)', () => {
+  const doc = makeMiniDoc();
+  const posts = Array.from({ length: 12 }, (_, i) =>
+    makeMiniPost(doc, i + 1, i === 0 ? 'opuser' : `user${i + 1}`, `floor ${i + 1} normal body`),
+  );
+  for (const item of posts) doc.body.appendChild(item.post);
+
+  // Initial full pass.
+  for (const item of posts) scanPostElement(asHtml(item.post), miniScanOptions({ opUsername: 'opuser' }));
+  assert.equal(posts.filter((p) => p.post.querySelector('.ldx-floor-badge')).length, 12);
+
+  const target = posts[4]!;
+  const oldP = target.cooked.childNodes[0]!;
+  const newP = doc.createElement('p');
+  newP.textContent = '替换后的第 5 楼正文包含 广告 关键词';
+  target.cooked.replaceChildren(newP);
+
+  const queue = new MutationScanQueue();
+  assert.equal(queue.collect([childRecord(target.cooked, [newP], [oldP])]), true);
+  const batch = queue.take();
+  assert.equal(batch.full, false);
+  assert.deepEqual(batch.posts, [target.post]);
+  assert.deepEqual(batch.topicRows, []);
+  assert.equal(batch.chrome, false);
+
+  const beforeScanCount = posts.length; // legacy scheduleScan -> scanAll path
+  let afterScanCount = 0;
+  for (const el of batch.posts) {
+    afterScanCount++;
+    scanPostElement(asHtml(el), miniScanOptions({ opUsername: 'opuser', keywords: ['广告'] }));
+  }
+  assert.equal(beforeScanCount, 12);
+  assert.equal(afterScanCount, 1);
+  assert.equal(target.post.querySelectorAll('.ldx-keyword-bar').length, 1);
+  for (const item of posts) {
+    if (item === target) continue;
+    assert.equal(item.post.querySelectorAll('.ldx-keyword-bar').length, 0, '其他楼层不得被全量重扫处理');
+  }
+});
+
+test('incremental scan: virtual-scroll reuses a floor element without duplicate decorations and handles node swaps', () => {
+  const doc = makeMiniDoc();
+  const reused = makeMiniPost(doc, 5, 'user5', 'floor 5 initial body');
+  doc.body.appendChild(reused.post);
+  const opts = miniScanOptions({ keywords: ['广告'] });
+  scanPostElement(asHtml(reused.post), opts);
+  assert.equal(reused.post.querySelector('.ldx-floor-badge')?.textContent, '#5');
+
+  // Ember virtual scroll can reuse the same DOM node: mutate data-post-number + cooked children.
+  const oldBody = reused.cooked.childNodes[0]!;
+  const newBody = doc.createElement('p');
+  newBody.textContent = '复用节点后的新正文带 广告';
+  reused.cooked.replaceChildren(newBody);
+  reused.post.dataset.postNumber = '42';
+
+  const queue = new MutationScanQueue();
+  queue.collect([
+    { type: 'attributes', target: reused.post, attributeName: 'data-post-number' } as unknown as MutationRecord,
+    childRecord(reused.cooked, [newBody], [oldBody]),
+  ]);
+  const batch = queue.take();
+  assert.equal(batch.full, false);
+  assert.deepEqual(batch.posts, [reused.post], '同一复用楼层多次子树/属性记录需去重为一份');
+  for (const el of batch.posts) scanPostElement(el, opts);
+
+  assert.equal(reused.post.querySelectorAll('.ldx-floor-badge').length, 1);
+  assert.equal(reused.post.querySelector('.ldx-floor-badge')?.textContent, '#42');
+  assert.equal(reused.post.querySelectorAll('.ldx-keyword-bar').length, 1);
+  assert.equal(reused.post.querySelectorAll('.ldx-copy-post-md').length, 1);
+
+  // Streaming swap: old floor unmounted, brand-new floor element mounted.
+  const incoming = makeMiniPost(doc, 43, 'user5', 'new streamed floor body');
+  doc.body.appendChild(incoming.post);
+  reused.post.remove();
+  queue.collect([childRecord(doc.body, [incoming.post], [reused.post])]);
+  const swapBatch = queue.take();
+  assert.equal(swapBatch.full, false);
+  assert.deepEqual(swapBatch.posts, [incoming.post]);
+  for (const el of swapBatch.posts) scanPostElement(el, opts);
+  assert.equal(incoming.post.querySelector('.ldx-floor-badge')?.textContent, '#43');
+  assert.equal(incoming.post.querySelectorAll('.ldx-floor-badge').length, 1);
+});
+
+test('incremental scan: late floor #1 discovers OP identity and triggers full recompute once', () => {
+  const doc = makeMiniDoc();
+  const floor1 = makeMiniPost(doc, 1, 'opuser', 'main post body');
+  const floor2 = makeMiniPost(doc, 2, 'opuser', 'OP reply after OP was initially virtualized out');
+  const floor3 = makeMiniPost(doc, 3, 'someoneElse', 'other reply');
+  doc.body.append(floor2.post, floor3.post);
+
+  const tracker = new OpIdentityTracker();
+  tracker.setTopic(77);
+  const initialOp = tracker.resolveFull(77, asElementList([floor2.post, floor3.post]));
+  assert.equal(initialOp, null);
+  for (const item of [floor2, floor3]) {
+    scanPostElement(asHtml(item.post), miniScanOptions({ topicId: 77, opUsername: initialOp }));
+  }
+  assert.equal(floor2.post.querySelectorAll('.ldx-op-badge').length, 0);
+
+  // Late arrival of floor #1 in a mutation batch.
+  doc.body.appendChild(floor1.post);
+  const queue = new MutationScanQueue();
+  queue.collect([childRecord(doc.body, [floor1.post], [])]);
+  const batch = queue.take();
+  assert.equal(batch.full, false);
+  assert.deepEqual(batch.posts, [floor1.post]);
+  assert.equal(tracker.inspectAffected(batch.posts), true, '楼主从未知变为已识别属于身份变化，需全量重算');
+
+  // Mirrors index.ts flush: OP change switches to scanAll using all currently mounted posts.
+  const mounted = [floor1.post, floor2.post, floor3.post];
+  const fullOp = tracker.resolveFull(77, asElementList(mounted));
+  assert.equal(fullOp, 'opuser');
+  for (const el of mounted) scanPostElement(asHtml(el), miniScanOptions({ topicId: 77, opUsername: fullOp }));
+
+  assert.equal(floor1.post.querySelectorAll('.ldx-op-badge').length, 1);
+  assert.equal(floor2.post.querySelectorAll('.ldx-op-badge').length, 1, '楼主迟到前已挂载的楼主回复需补 OP 标识');
+  assert.equal(floor2.post.classList.contains('ldx-op-post'), true);
+  assert.equal(floor3.post.querySelectorAll('.ldx-op-badge').length, 0);
+
+  // Subsequent non-floor-1 floors do not re-trigger a full pass.
+  const floor4 = makeMiniPost(doc, 4, 'opuser', 'another OP reply');
+  doc.body.appendChild(floor4.post);
+  queue.collect([childRecord(doc.body, [floor4.post], [])]);
+  const incremental = queue.take();
+  assert.deepEqual(incremental.posts, [floor4.post]);
+  assert.equal(tracker.inspectAffected(incremental.posts), false);
+});
+
+test('incremental scan: keyword expanded state survives same-floor rescans and unrelated floor updates', () => {
+  const doc = makeMiniDoc();
+  const kw = makeMiniPost(doc, 2, 'u2', '包含 广告 关键词的正文');
+  const other = makeMiniPost(doc, 3, 'u3', '普通回复');
+  doc.body.append(kw.post, other.post);
+
+  const opts = miniScanOptions({ keywords: ['广告'] });
+  scanPostElement(asHtml(kw.post), opts);
+  scanPostElement(asHtml(other.post), opts);
+  const bar = kw.post.querySelector('.ldx-keyword-bar')!;
+  assert.ok(bar);
+  assert.ok(bar.textContent.includes('已折叠屏蔽'));
+  assert.equal(kw.post.classList.contains('ldx-kw-collapsed'), true);
+
+  // Mirror click on the keyword toggle.
+  kw.post.dataset.ldxKwExpanded = '1';
+  kw.post.classList.remove('ldx-kw-collapsed');
+  scanPostElement(asHtml(kw.post), opts);
+  assert.equal(kw.post.dataset.ldxKwExpanded, '1');
+  assert.equal(kw.post.querySelector('.ldx-keyword-bar'), bar, '展开态重扫复用原按钮节点');
+  assert.ok(bar.textContent.includes('已展开'));
+  assert.equal(kw.post.classList.contains('ldx-kw-collapsed'), false);
+
+  const queue = new MutationScanQueue();
+  const otherOld = other.cooked.childNodes[0]!;
+  const otherNew = doc.createElement('p');
+  otherNew.textContent = '另一楼正文变更';
+  other.cooked.replaceChildren(otherNew);
+  queue.collect([childRecord(other.cooked, [otherNew], [otherOld])]);
+  const otherBatch = queue.take();
+  assert.deepEqual(otherBatch.posts, [other.post]);
+  for (const el of otherBatch.posts) scanPostElement(el, opts);
+  assert.equal(kw.post.dataset.ldxKwExpanded, '1');
+  assert.ok(bar.textContent.includes('已展开'));
+
+  // Even when the expanded floor's own body is replaced, an unchanged keyword signature keeps it expanded.
+  const kwOld = kw.cooked.childNodes[0]!;
+  const kwNew = doc.createElement('p');
+  kwNew.textContent = '更新后仍包含 广告 的新正文';
+  kw.cooked.replaceChildren(kwNew);
+  queue.collect([childRecord(kw.cooked, [kwNew], [kwOld])]);
+  const kwBatch = queue.take();
+  assert.deepEqual(kwBatch.posts, [kw.post]);
+  for (const el of kwBatch.posts) scanPostElement(el, opts);
+  assert.equal(kw.post.dataset.ldxKwExpanded, '1');
+  assert.equal(kw.post.querySelectorAll('.ldx-keyword-bar').length, 1);
+  assert.ok(kw.post.querySelector('.ldx-keyword-bar')!.textContent.includes('已展开'));
+});
+
+test('incremental scan: own decoration writes are filtered while external toolbar removal is rebuilt once', () => {
+  const { doc, container, state } = makeTopicToolbarFixture();
+  const toolbar = ensureToolbarElement(doc as unknown as Document, state) as unknown as MiniEl;
+  assert.ok(toolbar);
+
+  const queue = new MutationScanQueue();
+  // Our own toolbar/decoration insertions must not schedule another scan.
+  assert.equal(queue.collect([childRecord(container, [toolbar], [])]), false);
+
+  const post = makeMiniPost(doc, 1, 'opuser', '无关键词');
+  doc.body.appendChild(post.post);
+  scanPostElement(asHtml(post.post), miniScanOptions({ opUsername: 'opuser' }));
+  const badge = post.post.querySelector('.ldx-floor-badge')!;
+  assert.equal(queue.collect([childRecord(post.names, [badge], [])]), false);
+  assert.equal(queue.hasPending(), false);
+
+  // External code removes the toolbar: mutation is classified as chrome work.
+  toolbar.remove();
+  assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 0);
+  assert.equal(queue.collect([childRecord(container, [], [toolbar])]), true);
+  const batch = queue.take();
+  assert.equal(batch.full, false);
+  assert.equal(batch.chrome, true);
+  assert.deepEqual(batch.posts, []);
+
+  // Mirrors index.ts incremental chrome repair.
+  if (batch.chrome) ensureToolbarElement(doc as unknown as Document, state);
+  const rebuilt = doc.querySelectorAll('.ldx-toolbar');
+  assert.equal(rebuilt.length, 1);
+  assert.notEqual(rebuilt[0], toolbar, '工具栏移除后必须重建新节点');
+  assert.equal(rebuilt[0]!.isConnected, true);
+  assert.equal(rebuilt[0]!.querySelectorAll('.ldx-toolbar-status').length, 1);
+  assert.equal(queue.collect([childRecord(container, [rebuilt[0]!], [])]), false, '重建工具栏自身写入不得再次触发扫描');
+  ensureToolbarElement(doc as unknown as Document, state);
+  assert.equal(doc.querySelectorAll('.ldx-toolbar').length, 1);
+
+  // Also confirm static wiring: own scan mutations are drained and ui.ts no longer recurses 3x per floor.
+  const indexSrc = readFileSync(fileURLToPath(new URL('./index.ts', import.meta.url)), 'utf8');
+  const uiSrc = readFileSync(fileURLToPath(new URL('./ui.ts', import.meta.url)), 'utf8');
+  assert.ok(indexSrc.includes('observer?.takeRecords()'));
+  assert.ok(uiSrc.includes('isLdxDecorationNode'));
+  assert.ok(!uiSrc.includes('function findByClass'));
 });

@@ -466,6 +466,103 @@ export function createSettingsDialog(options: {
   return handle;
 }
 
+const LDX_OWNED_SELECTOR = [
+  '.ldx-floor-badge',
+  '.ldx-op-badge',
+  '.ldx-keyword-bar',
+  '.ldx-copy-post-md',
+  '.ldx-toolbar',
+  '.ldx-fab-group',
+  '.ldx-topic-created',
+  '.ldx-modal-backdrop',
+  '.ldx-toast',
+  '.ldx-ai-panel',
+].join(', ');
+
+/** Identifies decoration nodes whose own DOM writes must not feed back into post scanning. */
+export function isLdxDecorationNode(node: Node): boolean {
+  const isElementNode = node.nodeType === 1;
+  const el = isElementNode ? (node as unknown as Element) : node.parentElement;
+  if (!el) return false;
+  return isElementNode
+    ? typeof el.matches === 'function' && el.matches(LDX_OWNED_SELECTOR)
+    : Boolean(el.closest?.(LDX_OWNED_SELECTOR));
+}
+
+export function isInsideLdxDecoration(el: Element | null): boolean {
+  return Boolean(el?.closest?.(LDX_OWNED_SELECTOR));
+}
+
+export interface ToolbarElementState {
+  topicId: number | null;
+  aiEnabled: boolean;
+  showOnlyOpButton: boolean;
+  activeUsernameFilter: string | null;
+}
+
+/** Idempotently create/update the topic toolbar without coupling to app state. */
+export function ensureToolbarElement(doc: Document, state: ToolbarElementState): HTMLElement | null {
+  if (state.topicId === null) {
+    doc.querySelectorAll('.ldx-toolbar').forEach((n) => n.remove());
+    return null;
+  }
+  let toolbar = doc.querySelector<HTMLElement>('.ldx-toolbar');
+  if (!toolbar || !toolbar.isConnected) {
+    toolbar?.remove();
+    toolbar = doc.createElement('div');
+    toolbar.className = 'ldx-toolbar';
+    toolbar.setAttribute('role', 'toolbar');
+    toolbar.setAttribute('aria-label', 'Linux.do 增强工具条');
+
+    const mkBtn = (label: string, action: string, primary = false) => {
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.className = primary ? 'ldx-btn ldx-btn-primary' : 'ldx-btn';
+      b.dataset.ldxAction = action;
+      b.textContent = label;
+      return b;
+    };
+
+    toolbar.append(
+      mkBtn('AI 总结', 'ai-summary', true),
+      mkBtn('只看楼主', 'op-only'),
+      mkBtn('复制整帖 MD', 'export-copy'),
+      mkBtn('下载 MD', 'export-download'),
+    );
+    const status = doc.createElement('span');
+    status.className = 'ldx-toolbar-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.textContent = '';
+    const toggleBtn = mkBtn('收起', 'toolbar-toggle');
+    toggleBtn.title = '收起/展开悬浮工具条';
+    toolbar.append(status, toggleBtn);
+
+    const postStream = doc.querySelector('.post-stream');
+    const anchor = postStream?.parentNode ?? doc.querySelector('#topic .container, .container.posts, main#main-outlet');
+    if (anchor) {
+      if (postStream && postStream.parentNode === anchor) anchor.insertBefore(toolbar, postStream);
+      else anchor.prepend(toolbar);
+    }
+  }
+
+  const aiBtn = toolbar.querySelector<HTMLButtonElement>('[data-ldx-action="ai-summary"]');
+  const opBtn = toolbar.querySelector<HTMLButtonElement>('[data-ldx-action="op-only"]');
+  if (aiBtn) {
+    aiBtn.hidden = !state.aiEnabled;
+    if (aiBtn.textContent !== 'AI 总结') aiBtn.textContent = 'AI 总结';
+  }
+
+  if (opBtn) {
+    opBtn.hidden = !state.showOnlyOpButton;
+    const activeFilter = state.activeUsernameFilter;
+    const label = activeFilter ? '取消只看楼主' : '只看楼主';
+    if (opBtn.textContent !== label) opBtn.textContent = label;
+    opBtn.setAttribute('aria-pressed', activeFilter ? 'true' : 'false');
+  }
+  return toolbar;
+}
+
 export interface PostDecorationRefs {
   postEl: HTMLElement;
   floorHost: HTMLElement | null;
@@ -483,13 +580,18 @@ export interface PostDecorationState {
   expanded: boolean;
 }
 
-function findByClass(root: HTMLElement, cls: string): HTMLElement | null {
-  for (const child of Array.from(root.children)) {
-    if (child.classList.contains(cls)) return child as HTMLElement;
-    const nested = findByClass(child as HTMLElement, cls);
-    if (nested) return nested;
-  }
-  return null;
+interface CachedDecorations {
+  floorBadge?: HTMLElement;
+  opBadge?: HTMLElement;
+  bar?: HTMLButtonElement;
+}
+
+// O(1) per-floor lookup instead of three full recursive subtree walks on every scan.
+// Cached nodes are validated against connectivity so virtual-scroll replacements recreate them.
+const decorationCache = new WeakMap<HTMLElement, CachedDecorations>();
+
+function connectedOrNull<T extends HTMLElement>(node: T | undefined): T | undefined {
+  return node?.isConnected ? node : undefined;
 }
 
 /**
@@ -499,25 +601,32 @@ function findByClass(root: HTMLElement, cls: string): HTMLElement | null {
 export function applyPostDecorations(refs: PostDecorationRefs, state: PostDecorationState): void {
   const { postEl } = refs;
   const doc = postEl.ownerDocument;
+  let cached = decorationCache.get(postEl);
+  if (!cached) {
+    cached = {};
+    decorationCache.set(postEl, cached);
+  }
 
   // Floor number badge.
-  let floorBadge = findByClass(postEl, 'ldx-floor-badge');
+  let floorBadge = connectedOrNull(cached.floorBadge);
   if (state.showFloorNumber && state.postNumber !== null) {
     const label = `#${state.postNumber}`;
     if (!floorBadge) {
       floorBadge = doc.createElement('span');
       floorBadge.className = 'ldx-floor-badge';
       (refs.floorHost ?? postEl).appendChild(floorBadge);
+      cached.floorBadge = floorBadge;
     }
     if (floorBadge.textContent !== label) floorBadge.textContent = label;
-  } else if (floorBadge) {
-    floorBadge.remove();
+  } else {
+    floorBadge?.remove();
+    delete cached.floorBadge;
   }
 
   // OP badge + post highlight class.
   const opOn = Boolean(state.highlightOp && state.isOp);
   if (postEl.classList.contains('ldx-op-post') !== opOn) postEl.classList.toggle('ldx-op-post', opOn);
-  let opBadge = findByClass(postEl, 'ldx-op-badge');
+  let opBadge = connectedOrNull(cached.opBadge);
   if (opOn) {
     if (!opBadge) {
       opBadge = doc.createElement('span');
@@ -525,14 +634,16 @@ export function applyPostDecorations(refs: PostDecorationRefs, state: PostDecora
       opBadge.textContent = 'OP';
       if (refs.usernameNode?.parentNode) refs.usernameNode.parentNode.insertBefore(opBadge, refs.usernameNode.nextSibling);
       else postEl.appendChild(opBadge);
+      cached.opBadge = opBadge;
     }
-  } else if (opBadge) {
-    opBadge.remove();
+  } else {
+    opBadge?.remove();
+    delete cached.opBadge;
   }
 
   // Keyword folding placeholder bar (reuses single button; never removes post content).
   const hasKeywords = state.matchedKeywords.length > 0;
-  let bar = findByClass(postEl, 'ldx-keyword-bar');
+  let bar = connectedOrNull(cached.bar);
   if (hasKeywords) {
     if (!bar) {
       bar = doc.createElement('button');
@@ -543,6 +654,7 @@ export function applyPostDecorations(refs: PostDecorationRefs, state: PostDecora
       const host = refs.bodyHost ?? refs.cookedEl?.parentNode ?? postEl;
       if (refs.cookedEl && refs.cookedEl.parentNode === host) host.insertBefore(bar, refs.cookedEl);
       else host.appendChild(bar);
+      cached.bar = bar;
     }
     const kws = state.matchedKeywords.join('、');
     const label = state.expanded
@@ -554,6 +666,7 @@ export function applyPostDecorations(refs: PostDecorationRefs, state: PostDecora
     }
   } else {
     bar?.remove();
+    delete cached.bar;
     if (postEl.classList.contains('ldx-kw-collapsed')) postEl.classList.remove('ldx-kw-collapsed');
   }
 }
