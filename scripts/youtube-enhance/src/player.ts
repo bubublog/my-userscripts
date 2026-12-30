@@ -454,12 +454,14 @@ export function startPlayerSession(
     }
 
     // 未完成项有限重试直到截止时间；全部完成立即停止，不空转。
+    const subtitlesDisabled =
+      !cfgNow.autoChineseSubtitles && !cfgNow.autoTranslateSubtitles;
     const allDone =
       qualityDone &&
       audioDone &&
-      subtitleDone &&
-      (rateApplied || !hooks.getConfig().rememberPlaybackRate) &&
-      theaterChecked;
+      (subtitleDone || subtitlesDisabled) &&
+      (rateApplied || !cfgNow.rememberPlaybackRate) &&
+      (theaterChecked || !cfgNow.autoTheaterMode);
     if (!allDone) schedule(tick, 450);
   };
 
