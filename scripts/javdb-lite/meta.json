@@ -1,0 +1,24 @@
+{
+  "name": "JavDB Lite · 普通用户七项增强",
+  "namespace": "my-userscripts",
+  "version": "0.1.0",
+  "description": "JavDB 普通用户七项增强：A FC2详情（123AV/FC2CMADB 公开目录与本站详情）、B 热播排行、C TOP250、D 全部评论、E 相关清单、F 进阶组合搜索、G 磁力聚合；真实分页与筛选，标明来源和权限范围，不绕过登录或会员限制",
+  "match": [
+    "https://javdb.com/*",
+    "https://www.javdb.com/*"
+  ],
+  "grant": [
+    "GM_xmlhttpRequest",
+    "GM_setClipboard",
+    "GM_registerMenuCommand"
+  ],
+  "connect": [
+    "123av.com",
+    "fc2cmadb.com",
+    "sukebei.nyaa.si",
+    "u9a9.com",
+    "u3c3.com"
+  ],
+  "runAt": "document-idle",
+  "noframes": true
+}
